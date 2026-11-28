@@ -2726,8 +2726,8 @@ public sealed class MacroPadIntegration(IPadWatcher watcher) : IPluginIntegratio
 }
 ```
 
-Every connected pad now shows up in Macro Deck's device settings, where the user can name it and give it
-a startup profile. Unplugging it takes it offline; plugging it back in is the same device.
+Every connected pad now shows up in Macro Deck's device settings, where the user can name it and change
+its startup profile. Unplugging it takes it offline; plugging it back in is the same device.
 
 Things to know:
 
@@ -2774,6 +2774,22 @@ Host restarts     -> registers SERIAL-1 again  -> still the same device
 
 Macro Deck resolves `(your plugin id, Id)` to exactly one device. Re-registering keeps its global id, the
 user's name and its startup profile; the descriptor refreshes the rest.
+
+**A new device starts with a profile.** The first time a device is registered, the host gives it a
+startup profile, so the first surface a rendering provider receives is a deck rather than an empty one:
+
+- When its layout has exactly one grid region, the host creates a profile named after the device with
+  that grid's rows and columns, adds a few 1x1 built-in example widgets (a clock, a stopwatch and a
+  labelled button) and assigns it. The device's layout then locks that profile's grid.
+- When the device has no `LayoutReference`, or its layout has no single grid region, the host assigns the
+  user's first profile instead.
+- When `LayoutReference` names a layout that is not registered yet, the host waits and decides once that
+  layout is registered.
+
+This happens once per device. Re-registering, a restart or a reconnect never creates another profile, and
+a device whose profile the user later changes, unassigns or deletes keeps that choice. A device the user
+deletes in device settings is new when it registers again. Devices registered before this behaviour
+existed are left as they are. Nothing is needed from the provider for any of this.
 
 **Nothing you do deletes a device.** Unregistering takes it offline and stops offering it; the device stays
 so a reconnect is a reuse, not a new row. The same happens when your integration stops or your plugin's
@@ -3089,8 +3105,9 @@ public async Task OnSessionOpenedAsync(IDeviceSession session, CancellationToken
 
 - **Opt-in, per layout.** `LayoutGrid.KeyImages` is null by default, and the device then gets surfaces
   only, as before. It needs `KeySize`, which is the size of every delivered picture. A format Macro Deck
-  cannot honour - no `KeySize`, a rotation other than 0, 90, 180 or 270, an unknown encoding - means no key
-  images for that layout and a warning in the host log, never a failed registration.
+  cannot honour - no `KeySize`, a rotation other than 0, 90, 180 or 270, an unknown encoding, a negative
+  `CornerRadius` - means no key images for that layout and a warning in the host log, never a failed
+  registration.
 - **`IDeviceSession.KeyImageFormat` is the signal.** It is the format the host renders this session in,
   fixed for the life of the session (a layout change takes effect when the session reopens). It is null
   when the layout asks for no pictures, the format cannot be honoured, or the host predates key images,
@@ -3130,10 +3147,33 @@ public async Task OnSessionOpenedAsync(IDeviceSession session, CancellationToken
   event, counting the pictures `GetKeyImageAsync` handed you.
 - **Rate:** Macro Deck caps updates at the layout's `Visuals.MaxUpdatesPerSecond`, or 30 per second when
   that is unset.
+- **Press feedback:** a `Press` the host accepts redraws every key of that widget in the pressed look (the
+  tile slightly smaller and lightened, as in the web client) and raises those pictures through
+  `KeyImageChanged`; the `Release` raises the resting pictures again. The pressed look stays on the keys
+  for at least 60 ms after it was raised, so a short tap is visible, and a `ShortPress` or `LongPress`
+  shows it for that long. The pictures are drawn beside the press, never in its way: the interaction result
+  does not wait for them, and the rate cap above applies to them too. Nothing is required from you; apply
+  them like any other picture.
 - **What the visual capabilities change:** with `AnimatedIcons` false a key shows the icon's first frame;
   with `Borders` false no border ring is drawn; corners are rounded only when `CornerRadius` is true and
   keys of a widget spanning several cells are separated by the profile's spacing only when `WidgetSpacing`
   is true.
+- **A fixed corner radius:** set `LayoutKeyImageFormat.CornerRadius` to round every key by that many pixels
+  of one delivered picture (`KeySize`, the same before and after `Rotation`), to match the shape of the
+  physical keys whatever the profile says. It replaces the profile's widget corner radius and the visual
+  capability `CornerRadius` for every shape that is rounded today: widget tiles, empty keys and the border
+  ring. A widget spanning several keys is one shape, so it is rounded at its outer corners. A key drawn as
+  plain background (no profile assigned, or outside the folder's grid) has no shape and stays a full
+  square picture. `0` draws square keys, a value above half the smaller side of the key is clamped to it,
+  and the editor shows the profile's corner radius setting as having no effect on the device. Null, the
+  default, keeps the profile's radius. A host that predates the property ignores it and rounds by the
+  profile's radius when the visual capability `CornerRadius` is true, so declare that false as well if the
+  keys must stay square there.
+- **Animated images:** with `AnimatedIcons` true an animated picture plays on the key. That includes SVG
+  images animated with SMIL (`<animate>`, `<animateTransform>` and the like), such as the Music Player's
+  playing mark; a key showing one changes up to 10 times per second, within the rate above. An SVG
+  animated only with CSS `@keyframes`, or whose animations begin on another one's begin or end (`a.end`)
+  or at a `wallclock()` time, is drawn still.
 - **What a key is drawn in:** the host's theme (light draws light, dark and system draw dark, since a
   device has no colour scheme of its own), accent colour, app font and language. Changing any of them, or
   importing or removing a font, draws every key again; only the keys that look different are sent. An
@@ -4272,7 +4312,9 @@ public sealed class MacroPadIntegration : IPluginIntegration, ILayoutProvider, I
 ```
 
 A profile that is the startup profile of this pad is now locked to 2x3 in the editor, and its spacing and
-corner-radius controls are disabled because the layout does not claim them.
+corner-radius controls are disabled because the layout does not claim them. A pad registered for the first
+time gets such a profile from the host, already 2x3 (see
+[A new device starts with a profile](https://docs.macro-deck.app/features/devices/#presence-and-reconnects)).
 
 Things to know:
 
@@ -4350,7 +4392,7 @@ Only `grid` carries geometry, in `LayoutRegion.Grid`. Every other kind is a `Cou
 | `MinRows`, `MaxRows`, `MinColumns`, `MaxColumns` | Per-axis bounds for a configurable grid. Default 1. |
 | `SupportsRuntimeResize` | A resize applies live. When `false`, you may apply it when the device next connects. |
 | `KeySize` | Pixel size of one key, where the hardware has a fixed one. |
-| `KeyImages` | Asks Macro Deck to render a finished picture for every key of this grid, in this `LayoutKeyImageFormat` (encoding, rotation, mirroring), at `KeySize`. Null (default) sends surfaces only. See [Key images](https://docs.macro-deck.app/features/devices/#key-images). |
+| `KeyImages` | Asks Macro Deck to render a finished picture for every key of this grid, in this `LayoutKeyImageFormat` (encoding, rotation, mirroring, an optional fixed corner radius), at `KeySize`. Null (default) sends surfaces only. See [Key images](https://docs.macro-deck.app/features/devices/#key-images). |
 | `MaxWidgetColumns`, `MaxWidgetRows` | The largest widget, per axis, on a profile this layout's device claims. `null` (default) leaves the axis unconstrained; a value below 1 reads as 1. See [widget size limits](#widget-size-limits). |
 | `RowsLocked`, `ColumnsLocked` | Derived: fixed, or configurable with min >= max on that axis. |
 
@@ -4372,7 +4414,7 @@ Capabilities: new LayoutCapabilities
 | `LayoutVisualCapabilities` | Meaning |
 | --- | --- |
 | `StaticIcons`, `AnimatedIcons`, `Borders`, `BackgroundColors`, `TextLabels`, `Transparency` | What the surface can draw. |
-| `WidgetSpacing`, `CornerRadius` | Whether the folder's spacing and corner radius mean anything here. `false` disables those editor controls with a note that they have no effect on this device. |
+| `WidgetSpacing`, `CornerRadius` | Whether the folder's spacing and corner radius mean anything here. `false` disables those editor controls with a note that they have no effect on this device. A grid whose key images fix their radius ([`LayoutKeyImageFormat.CornerRadius`](https://docs.macro-deck.app/features/devices/#key-images)) reports the corner radius as having no effect whatever `CornerRadius` says. |
 | `CustomFolderViews` | Whether the surface can show a [folder view](https://docs.macro-deck.app/ui/views/folder-views/) at all. `false` means the choice is not offered for a profile its device claims. Set it on a software client or full display, and leave it `false` on a grid with `KeyImages`. |
 | `ScreenSavers` | Whether the device takes part in [screensavers](https://docs.macro-deck.app/ui/views/screensavers/#devices-that-show-no-screensaver). Nullable: `false` says it cannot, `null` (the default) and `true` keep Macro Deck's default. Set it to `false` for hardware made of separate key displays. |
 | `MaxUpdatesPerSecond` | Advisory update rate. Macro Deck caps [key images](https://docs.macro-deck.app/features/devices/#key-images) at it, 30 per second when unset. |
