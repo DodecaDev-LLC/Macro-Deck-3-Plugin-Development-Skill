@@ -967,13 +967,18 @@ A plugin implements the same SDK contracts as an in-process integration, but the
 | Configuration entry lifecycle (`IConfigEntryLifecycle`) | Yes | Differs | Every member is a `config-entries` round trip; a plugin that cannot be reached gets the defaults, so the entry is stored unchanged and the integration initialized again. Retrying on a taken variable name works the same way. The variable api handed to `SynchronizeEntriesAsync` is the plugin's own remote one. See [Taking part in storing an entry](https://docs.macro-deck.app/features/setup-flows/#taking-part-in-storing-an-entry). |
 | Completing a flow without an entry (`ConfigFlowResult.CompleteWithoutEntry`) | Yes | Same | Carried as `withoutEntry` on the `flow.submit` result. See [Completing without an entry](https://docs.macro-deck.app/features/setup-flows/#completing-without-an-entry). |
 | Widget data (`IWidgetApi.GetWidgetDataAsync`) | Yes | Differs | Only widgets of the caller's own types; a plugin's read crosses as `widgets`/`get-data` and answers `null` on a Macro Deck that predates it. |
+| Writing widget data (`IWidgetApi.SetWidgetDataAsync`) | Yes | Differs | Only widgets of the caller's own types; a plugin's write crosses as `widgets`/`set-data`, is rate-limited, and answers `Unsupported` on a Macro Deck that predates it. An in-process integration is not rate-limited. |
+| Owned widget list (`IWidgetApi.GetOwnedWidgetsAsync`) | Yes | Differs | Only widgets of the caller's own types. A plugin's read crosses as `widgets`/`list-owned`, stops at `maxOwnedWidgetListBytes` and says so in `IsTruncated`, and answers `null` on a Macro Deck that predates it. In process the list is never truncated. A plugin's `GetWidgets` and `Exists` can leave out other providers' widgets on a deck too large for one message; in process they never do. |
+| Widget placement (`WidgetDataSnapshot.Placement`, `IWidgetApi.WidgetsChanged`) | Yes | Differs | Placement arrives with the widget data, `null` on a Macro Deck that predates it. In process `WidgetsChanged` follows the host's own change notifications; a plugin's is raised for each `widgets` `host.state` push, which an older host does not send for a changed folder grid. |
 | Variable history (`IVariableApi.OpenHistoryAsync`) | Yes | Differs | Only the caller's own global variables. In process a window is raised on every sample; a plugin's window crosses as `variables`/`history.*` and reads the samples once per second, and ends with the connection. A Macro Deck that predates it reports the history as unsupported. |
 | Variable refresh requests | Yes | Differs | `RequestRefreshAsync` and `RequestDefinitionRefreshAsync` cross as `variables`/`refresh`, the latter with `definitionIds`, which can name declared variables and bound catalog resources alike; requests are merged while one is on its way (a request for every declared variable covers requests for declared ones, and named catalog resource ids are sent next to it), and a Macro Deck that predates them makes them a no-op, or reads every variable for a definition refresh. `NotifyDeclarationsChangedAsync` is a `state.update` for `variables`. |
 | Recording variable bindings (`IVariableApi.BindAsync`) | Yes | Differs | A plugin's bindings cross as `variables`/`bind`, at most 512 per call; an invalid request is an `ArgumentException` either way. A Macro Deck that predates it reports `NotSupportedException`. |
 | Integration storage (`IIntegrationStorage`) | Yes | Differs | Same keys, copies and read outcomes. A built-in integration's documents are under the host's data directory and travel with the Integrations part of a backup; a plugin's are under `integration-data/<plugin id>/` in its own data directory, are never crossed over the protocol, and a plugin without a data directory reads every key as missing and cannot write. See [Integration storage](https://docs.macro-deck.app/features/integration-storage/). |
 | Music players of every provider (`IIntegrationContext.MusicPlayers`) | Yes | Differs | A plugin reads `Instances` from the last `music-players` push, so it is empty until the host has pushed once; `GetAlbumColorAsync` crosses as `music-players`/`album-color`, shares the limit of four artwork lookups in flight, and answers `null` when the host refuses or predates it. A built-in integration reads the live list. See [Reading every provider's players](https://docs.macro-deck.app/features/music-players/#reading-every-providers-players). |
 | Time format (`IIntegrationContext.Locale`) | Yes | Differs | A plugin's call crosses as `locale`/`time-of-day-format`; a Macro Deck that predates it answers the plugin's current culture with a 24-hour clock. See [Formatting a time of day](https://docs.macro-deck.app/features/localization/#formatting-a-time-of-day). |
+| Language (`ILocaleApi.GetLanguageAsync`, `ILocaleApi.LanguageChanged`) | Yes | Differs | A plugin's read crosses as `locale`/`language` and its event follows the `locale` `host.state` push; a Macro Deck that predates them answers the plugin's current UI culture and never raises the event. In process the event follows the host's own settings change. See [Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language). |
 | User-Agent (`IIntegrationContext.Http`, `IConfigFlowContext.Http`) | Yes | Differs | A plugin reads the last `http` push, so it reports the SDK default until the host has pushed once, or always on a Macro Deck that predates the push. See [Outgoing HTTP requests](https://docs.macro-deck.app/reference/plugin-hosting/#outgoing-http-requests). |
+| Call budgets (`IIntegrationContext.RateLimits`) | Yes | Differs | A plugin reads the budgets of its current session from the session response, all `null` on a Macro Deck that does not advertise them and before the first session opens. A built-in integration is not held to them but reports the same values. See [Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck). |
 | Macro Deck UI | Yes | Same | One provider contract: sessions, patch relay, limits and invalidation behave identically, `maxUiResourceBytes` bounds a real transfer, and payloads are relayed byte for byte. |
 
 ### Snapshot-backed state
@@ -2621,6 +2626,50 @@ Out of process the value comes from the host's `http` `host.state` push, so it i
 `MacroDeck/` and the SDK version, until the first push arrives, and always on a Macro Deck that predates the
 push. In process it is the live setting. `IHostHttp` is also registered for dependency injection.
 
+#### Pacing calls to Macro Deck
+
+Macro Deck refuses calls past a per-plugin budget with `RATE_LIMITED`, which the SDK surfaces as the
+member's own error, for example `UiResourceException` with `RateLimited`. `context.RateLimits` reports
+those budgets, so an integration that animates images or writes data in a loop can pace itself instead of
+being refused. Each property is a `HostRateLimit` with `Burst` and `PerSecond`, or `null` when this Macro
+Deck does not report that budget; a missing budget is unknown, not unlimited.
+
+| Property | Pays for |
+| --- | --- |
+| `HostCallbacks` | Every call into Macro Deck that no other budget covers, widget data writes included |
+| `UiResourceRegistrations` | `UiResources.RegisterAsync` and `RemoveAsync`, and music player artwork |
+| `MusicPlayerArtworkRegistrations` | Music player artwork, on top of `UiResourceRegistrations` |
+| `WidgetDataWrites` | Writing a stored widget's data, on top of `HostCallbacks` |
+| `WidgetTypeRegistrations` | Registering and withdrawing widget types |
+| `VideoStreamCalls` | Every video stream provider call: registering, reporting streams and session changes |
+| `MessagingCalls` | `IMessageChannel` publish, send and request |
+
+The budgets count calls to Macro Deck, not SDK operations. `RegisterAsync` costs one call, or two when Macro
+Deck does not hold the bytes yet, so new images can be registered at half of
+`UiResourceRegistrations.PerSecond`; replacing an image by removing it first costs one more. Updating a UI
+tree is not charged here. An SVG can still be refused with `RateLimited` while Macro Deck is busy drawing
+other SVGs, however you pace; retry it later. The [WebSocket reference](https://docs.macro-deck.app/reference/websocket/#rate-budgets) has the values
+and the full list of what each budget charges.
+
+```csharp
+// Registers a fresh frame for every tile, spread so the budget never runs dry.
+var budget = context.RateLimits.UiResourceRegistrations;
+var perFrame = budget is null
+	? TimeSpan.FromSeconds(1)
+	: TimeSpan.FromSeconds(2.0 / budget.PerSecond);
+foreach (var tile in tiles)
+{
+	await context.UiResources.RegisterAsync(tile.ResourceName, tile.RenderFrame(), "image/png", cancellationToken);
+	await Task.Delay(perFrame, cancellationToken);
+}
+```
+
+Out of process the value follows the current session, so read it when you pace rather than caching it: a
+reconnect to an updated Macro Deck can change it, and it is `HostRateLimits.Unknown` until the first session
+opens. An integration built into Macro Deck is not held to these budgets, but reports the ones a plugin gets,
+so its pacing stays right when it moves out of process. `FakeIntegrationContext.RateLimits` starts with the
+real values and can be set in a test.
+
 ### Reserved routes
 
 | Route | Answers |
@@ -2878,6 +2927,11 @@ are listed in the descriptor's `capabilityKinds`:
   (`ActionExecutionContext.ScriptId` and `AutomationId`), additively in major `3` and within capability
   version `1`. A host that predates them leaves them out, which a plugin reads as a step outside a script
   or automation; an older plugin ignores them.
+- `actions` `execute` arguments gained the optional `triggerType` and `blockId`
+  (`ActionExecutionContext.TriggerType` and `BlockId`), additively in major `3` and within capability
+  version `1`. The host sends them for a step of a flow and leaves them out for an action run on its own,
+  and `state` and `icon` never carry them. A host that predates them leaves them out, which a plugin reads
+  as `null`; an older plugin ignores them. See [Press phases and blocks](https://docs.macro-deck.app/features/actions/#press-phases-and-blocks).
 - `calendar` was added as a new kind at capability version `1`, additively in major `3`. A host that
   predates it rejects the declaration non-fatally (`accepted: false`) and the session goes on without it.
   Its operations and reply limits are in the [WebSocket reference](https://docs.macro-deck.app/reference/websocket/#calendar).
@@ -2964,6 +3018,10 @@ ignores, reading every declared variable instead. A newer host also reads the bo
 `CAPABILITY_UNSUPPORTED`, which `MacroDeck.Plugin.Hosting` turns into `false`, the same answer a client that
 cannot open links gets; see
 [Opening a link on the client that pressed](https://docs.macro-deck.app/ui/views/sessions/#opening-a-link-on-the-client-that-pressed).
+The `widgets` `get-data` answer later gained an optional `placement`, additively in major `3`, and the
+`widgets` `host.state` push now also follows folder and profile changes. A host that predates them leaves
+`placement` out, which `MacroDeck.Plugin.Hosting` reports as a `null` `Placement`, and an older plugin
+ignores it; see [Where the widget is placed](https://docs.macro-deck.app/ui/views/widget-types/#where-the-widget-is-placed).
 
 The `user-variables` `apply` and `create` arguments gained the optional `scriptId` and `automationId`
 next to `ownerWidgetId`, additively in major `3`, behind `IUserVariableApi.ApplyInContextAsync` and
@@ -2982,6 +3040,25 @@ number or boolean by type, when found), `text` (the value as a template renders 
 which `MacroDeck.Plugin.Hosting` reports as `NotSupported`; a transport failure or an empty reply is
 reported as `Unavailable`.
 
+`widgets` later gained `set-data` (`widgetId`, `data`), additively in major `3`, behind
+`IWidgetApi.SetWidgetDataAsync`. It replaces the stored data of a widget whose type the plugin registered and
+answers no data. It is refused with `WIDGET_NOT_FOUND`, `WIDGET_NOT_OWNED`, `WIDGET_DATA_INVALID` (not an
+object, against the type's data schema, or a secret reference the widget did not already hold),
+`PAYLOAD_TOO_LARGE` (over `maxWidgetDataBytes`) or `RATE_LIMITED` (over `maxWidgetDataWritesPerSecond` with a
+burst of `maxWidgetDataWriteBurst`), and nothing is stored then. A host that predates it answers
+`CAPABILITY_UNSUPPORTED`, which `MacroDeck.Plugin.Hosting` reports as `Unsupported`. See
+[Writing a stored widget](https://docs.macro-deck.app/ui/views/widget-types/#writing-a-stored-widget).
+
+`widgets` later gained `list-owned` (no arguments), additively in major `3`, behind
+`IWidgetApi.GetOwnedWidgetsAsync`. It answers `widgets`, one `widgetId` and `widgetTypeId` for each stored
+widget whose type the plugin registered (a widget in a virtual profile is not listed), and `truncated`, set when the list stopped at `maxOwnedWidgetListBytes`
+(192 KiB) and leaves widgets out. Widgets of other plugins and built-in widgets are never listed. It is
+charged to the per-plugin callback throttle. A host that predates it answers `CAPABILITY_UNSUPPORTED`, which
+`MacroDeck.Plugin.Hosting` reports as `null`. The `widgets` `host.state` push, the full widget list behind
+`GetWidgets`, now always fits `maxMessageBytes`: a list that would not fit puts the receiving plugin's own
+widgets first and leaves out the rest, where an older host sent a message the plugin had to drop. See
+[Knowing which widgets are yours](https://docs.macro-deck.app/ui/views/widget-types/#knowing-which-widgets-are-yours).
+
 <a id="ui-uploads"></a>`ui` later gained `origin.read-upload`, additively in major `3`. A
 [code input](https://docs.macro-deck.app/ui/views/configuration/#code-input) whose text is a content resource uploads its edits to the
 host over HTTP and raises `content-uploaded` with an `uploadId`; the plugin then reads the bytes with
@@ -2996,7 +3073,9 @@ The `locale` host API (`time-of-day-format`) and the push-only `http` host API w
 host that predates `locale` answers `CAPABILITY_UNSUPPORTED`, which `MacroDeck.Plugin.Hosting` turns into the
 plugin's current culture with a 24-hour clock; a host that predates `http` pushes nothing, so the SDK reports
 its default User-Agent. Integration storage is not a host API: the SDK keeps it in the plugin's own data
-directory.
+directory. `locale` later gained `language` and a revisioned `locale` `host.state` push of the language the
+same way; a host that predates them answers `CAPABILITY_UNSUPPORTED`, which the SDK turns into the plugin's
+current UI culture, and pushes nothing.
 
 The `deck` snapshot carries `folders`, `profiles`, `clients` and `revision`. Each entry in `folders` has
 `id` and `label`, plus `profileId`, `parentId` (absent for a top-level folder) and `order`, its sort key among
@@ -3088,10 +3167,15 @@ keyed by `code`; localise from the code. `details` is a string-to-string map, at
 | `ICON_NOT_FOUND` | No installed icon pack contains an icon with this id. |
 | `COMPANION_DEVICES_NOT_ALLOWED` | This plugin is not allowed to use Companion devices. |
 | `DESKTOP_NOTIFICATIONS_NOT_ALLOWED` | This plugin is not allowed to show desktop notifications. |
+| `WIDGET_NOT_FOUND` | No widget matches this id. |
+| `WIDGET_NOT_OWNED` | The widget's type is not provided by this plugin. |
+| `WIDGET_DATA_INVALID` | The widget data is not valid for its type. |
+| `WIDGET_TYPE_QUOTA_EXCEEDED` | The plugin's widget type quota is exhausted. |
 
 The list is append-only within a major. The three `ADB_*` codes answer only the `adb` host API, and
 `COMPANION_DEVICES_NOT_ALLOWED` only the `companion-devices` host API, and
-`DESKTOP_NOTIFICATIONS_NOT_ALLOWED` only the `desktop-notifications` host API; see
+`DESKTOP_NOTIFICATIONS_NOT_ALLOWED` only the `desktop-notifications` host API, and the three `WIDGET_*` codes
+only `widgets`/`set-data`, and `WIDGET_TYPE_QUOTA_EXCEEDED` only `widget-types`/`register`; see
 [the WebSocket reference](https://docs.macro-deck.app/reference/websocket/#adb). A `reason` in `details` refines a deliberately generic
 code, for example `developer_mode_disabled`, `host_locked`, one of the `adb_` reasons of `ADB_FAILED`, or
 one of the `video_stream_` reasons of `CAPABILITY_UNAVAILABLE` (see
@@ -3137,7 +3221,13 @@ again in the session response (`limits`, `timeouts`). Read them at runtime; do n
 plugin logic. The full current table is in the [WebSocket reference](https://docs.macro-deck.app/reference/websocket/#limits-and-timeouts),
 which also says how the host queues calls past `maxConcurrentInvocations`.
 A message over `maxMessageBytes` is `MALFORMED_ENVELOPE`; a payload over a specific cap (UI tree, asset)
-is `PAYLOAD_TOO_LARGE` or `ASSET_TOO_LARGE`.
+is `PAYLOAD_TOO_LARGE` or `ASSET_TOO_LARGE`. The per-plugin rate budgets, the general callback throttle and
+the budgets of UI resources, music player artwork, widget data writes, widget types, video streams and
+messaging, are advertised too; see [Rate budgets](https://docs.macro-deck.app/reference/websocket/#rate-budgets). A few
+operation-specific caps are fixed in `ProtocolLimits` rather than advertised, among them
+`maxWidgetDataBytes` (64 KiB) for `widgets`/`set-data` and `maxOwnedWidgetListBytes` (192 KiB) for
+`widgets`/`list-owned`; the
+[OpenAPI document](https://docs.macro-deck.app/specs/openapi.yaml) lists every one.
 
 ### Backpressure
 
@@ -3842,8 +3932,9 @@ APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `no
 | --- | --- |
 | `action-interactions` | `show-modal` answers with a modal id as soon as the modal opens; the user's answer arrives later as a `ui`/`modal.result` `capability.invoke` naming that modal. Exactly one result per modal. `request-item-picker` and `request-device-picker` are honoured only while the `actions/execute` named by `executeCorrelationId` is still pending, so a plugin answers that execute only after the host acknowledged the request; the .NET SDK waits for it even when the action returns without awaiting the picker. |
 | `notifications` | `show` answers with the notification id as soon as it is open; how it ended arrives later as a `ui`/`notification.result` `capability.invoke` (`notificationId`, `closeReason`, `actionId`, `clientId`, `values`), exactly once per notification. `update` and `close` name the id and only reach the plugin's own notifications. A result the plugin could not take while detached is sent after it reattaches. `notify` and `dismiss` are unchanged - see [Notifications](https://docs.macro-deck.app/features/notifications/). |
-| `widgets` | The `apply` payload differs by protocol major - see below. `get-data` (`widgetId`) answers `widgetId`, `widgetTypeId` and the stored `data` of a widget whose type the plugin registered, and no result for any other widget. |
-| `ui` | Not charged to the per-plugin callback throttle, except `origin.report-failure`, `origin.show-modal`, `origin.open-url` and `origin.read-upload`, which are charged like any other callback. `snapshot`, `patch` and `fault` are bounded per session by `maxUiUpdatesPerSecond` / `maxUiUpdateBurst`; `report-parameter-values` is bounded by `maxUiTreeBytes` per call and relayed only for an action configuration session; `reload` ends its session, and one for a session that already ended is ignored; `register-resource`, `remove-resource` and `register-music-player-artwork` have their own per-plugin rate limit, and `register-music-player-artwork` a tighter one on top. |
+| `widgets` | The `apply` payload differs by protocol major - see below. `get-data` (`widgetId`) answers `widgetId`, `widgetTypeId`, the stored `data` and, from a host that has it, `placement` (`profileId`, `folderId`, `column`, `row`, `columnSpan`, `rowSpan`, `folderColumns`, `folderRows`, `isPinned`) of a widget whose type the plugin registered, and no result for any other widget. `set-data` (`widgetId`, `data`) replaces that stored data as a whole and answers no data; it is refused with `WIDGET_NOT_FOUND`, `WIDGET_NOT_OWNED`, `WIDGET_DATA_INVALID`, `PAYLOAD_TOO_LARGE` (over `maxWidgetDataBytes`, 64 KiB) or `RATE_LIMITED` (over `maxWidgetDataWritesPerSecond`, 2, with a burst of `maxWidgetDataWriteBurst`, 5, per plugin, and over the callback throttle, which a write pays as well), and stores nothing then. See [Writing a stored widget](https://docs.macro-deck.app/ui/views/widget-types/#writing-a-stored-widget). `list-owned` (no arguments) answers `widgets`, a `widgetId` and `widgetTypeId` for each stored widget whose type the plugin registered and nothing else (no widget in a virtual profile), and `truncated` when the list stopped at `maxOwnedWidgetListBytes` (192 KiB); a host that predates it answers `CAPABILITY_UNSUPPORTED`. See [Knowing which widgets are yours](https://docs.macro-deck.app/ui/views/widget-types/#knowing-which-widgets-are-yours). The `widgets` `host.state` push follows widget changes and, on a host that has `placement`, folder and profile changes too. It always fits `maxMessageBytes`: a list that would not fit carries the receiving plugin's own widgets first and leaves out the rest, so `GetWidgets` and `Exists` can miss other widgets on a very large deck. An older host sends such a list whole, and the plugin drops it as too large. |
+| `widget-types` | `register` and `unregister` are not charged to the per-plugin callback throttle. They share a per-plugin budget of their own: `maxWidgetTypeRegistrationsPerSecond` (32) with a burst of `maxWidgetTypeRegistrationBurst` (256), so a plugin can register 200 types at once; beyond it is `RATE_LIMITED`. One plugin may have at most `maxWidgetTypesPerPlugin` (1024) types registered at a time: a `register` of a new id beyond that answers `WIDGET_TYPE_QUOTA_EXCEEDED`, not retryable, and registers nothing, while replacing a registered type and `unregister` are never refused this way. Each call registers or withdraws one type and is answered on its own. A host that predates the budget omits the three limits from the descriptor and charges these calls to the callback throttle. See [Widget types](https://docs.macro-deck.app/ui/views/widget-types/#how-many-types-and-how-fast). |
+| `ui` | Not charged to the per-plugin callback throttle, except `origin.report-failure`, `origin.show-modal`, `origin.open-url` and `origin.read-upload`, which are charged like any other callback. `snapshot`, `patch` and `fault` are bounded per session by `maxUiUpdatesPerSecond` / `maxUiUpdateBurst`; `report-parameter-values` is bounded by `maxUiTreeBytes` per call and relayed only for an action configuration session; `reload` ends its session, and one for a session that already ended is ignored; `register-resource`, `remove-resource` and `register-music-player-artwork` share `maxUiResourceRegistrationsPerSecond` / `maxUiResourceRegistrationBurst` instead of the callback throttle, and `register-music-player-artwork` pays `maxMusicPlayerArtworkRegistrationsPerSecond` / `maxMusicPlayerArtworkRegistrationBurst` on top; see [Rate budgets](#rate-budgets). |
 | `variables` | `refresh` without arguments makes the host read every declared variable of the plugin on its next poll; with `definitionIds` (at most `maxVariableRefreshDefinitionIds`) only those, declared variables and polled catalog resources a user bound alike. Requests that arrive while one is pending are merged. A host that predates it answers `CAPABILITY_UNSUPPORTED`, which the SDK treats as a no-op, and a host that predates `definitionIds` ignores them and reads every declared variable; an older host ignores catalog resource ids, which keep their refresh interval. `bind` (`bindings`: `localResourceId`, `name`, `type`, optional `decimalPlaces` and `migratedFrom`, at most `maxVariableBindingsPerCall`) records bindings from the plugin's own catalog resources to variables, owned by the calling plugin, all or nothing, and answers `outcomes`, one `bound` or `already-bound` per binding in request order; an invalid name, resource id or type answers `INVALID_PAYLOAD`, and a store that cannot be read or written `INTERNAL_ERROR`. `history.open` (`name`, `capacity`) opens a window on one of the plugin's own global variables and answers its `windowId`; a name that is not the plugin's own answers `INVALID_PAYLOAD`, and too many open windows `CAPABILITY_UNAVAILABLE`. `history.read` (`windowId`) answers the `values`, oldest first, and is not charged to the per-plugin callback throttle; `history.close` (`windowId`) closes it. A plugin's windows end with its connection. |
 | `variable-values` | Data-carrying push for the catalog half only; eager variables are always polled via `variables`/`get`. |
 | `event-bindings` | Push-only `host.state`, no `host.invoke` operations. `data` lists the triggers bound to this plugin's own events, each an `eventId` and `parameters` keyed by name (`value`, absent for a state operator, and `operator`). Sent on registration and whenever that list changes. A session that declares the host API feature `event-bindings.resolved-value` also gets `resolvedValue`, what a `{"$var":...}` in `value` currently resolves to (absent otherwise), and a push whenever only such a resolved value changed; every other session gets neither. The .NET SDK declares the feature. |
@@ -3855,7 +3946,7 @@ APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `no
 | `colors` | `resolve` takes `value` and an optional `widgetId` and answers `color`, absent for no colour; only Color variables resolve. `watches` replaces the plugin's whole table of `{watchId, value, widgetId?}`, at most `maxColorWatches`, and the host pushes a `host.state` for `colors` with `revision` and every watch's `{watchId, color?}` after each table change and each change of a watched colour; a push at or below the last applied `revision` is stale. A host without the api answers `CAPABILITY_UNSUPPORTED`. See [Resolving colours yourself](https://docs.macro-deck.app/features/variables/#resolving-colours-yourself). |
 | `batteries` | Needs the `battery-provider` capability kind to publish; the `host.state` push goes to every plugin - see [`batteries`](#batteries). |
 | `weather` | Needs the `weather` capability kind - see [`weather`](#weather). |
-| `locale` | `time-of-day-format` takes no arguments and answers `culture`, the culture name of the Macro Deck interface, and `hourCycle`, `h12` or `h23`: the user's time format setting, or the operating system's when it follows the system. A plugin maps a culture it cannot load or an hour cycle it does not know to its current culture and `h23`. A host without the api answers `CAPABILITY_UNSUPPORTED`. See [Formatting a time of day](https://docs.macro-deck.app/features/localization/#formatting-a-time-of-day). |
+| `locale` | `time-of-day-format` takes no arguments and answers `culture`, the culture name of the Macro Deck interface, and `hourCycle`, `h12` or `h23`: the user's time format setting, or the operating system's when it follows the system. A plugin maps a culture it cannot load or an hour cycle it does not know to its current culture and `h23`. `language` takes no arguments and answers `culture`, the culture name of the Macro Deck interface; a plugin maps a culture it cannot load to its current UI culture. The host also pushes a `host.state` for `locale` to every plugin, with `revision` and `culture`, on registration and whenever the user changes the language; a push at or below the last applied `revision` is stale. A host without the api, or without `language`, answers `CAPABILITY_UNSUPPORTED` and pushes nothing. See [Formatting a time of day](https://docs.macro-deck.app/features/localization/#formatting-a-time-of-day) and [Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language). |
 | `companion-devices` | Gated per plugin, runs off the session's dispatch loop, at most 4 calls in flight per plugin - see [`companion-devices`](#companion-devices). |
 | `desktop-notifications` | Gated per plugin by `host:desktop-notifications`, runs off the session's dispatch loop, at most 4 calls in flight per plugin - see [`desktop-notifications`](#desktop-notifications). |
 | `music-players` | Not gated: every plugin reads every provider's players. `album-color` runs off the session's dispatch loop and shares the limit of 4 artwork lookups in flight per plugin - see [`music-players`](#music-players). |
@@ -3883,7 +3974,7 @@ For a major `1` session the host translates rather than refuses: `off`/`on` map 
 | `patch` | `sessionId`, `patch` | One patch; `fromRevision` / `toRevision` are read from the patch itself. |
 | `fault` | `sessionId`, `code`, `message` | The session can no longer be served; the host ends it and tells clients, without relaying your text. |
 | `reload` | `sessionId` | Your code for this session changed during development. The host ends the session without reporting a fault, and every client showing it opens it again, which asks your provider for a new session. The SDK sends it when .NET Hot Reload updates the plugin. A host that predates it answers `CAPABILITY_UNSUPPORTED`; the SDK then sends `fault` instead, which also makes clients reopen. |
-| `register-resource` | `name`, `contentHash`, `mediaType` | Registers bytes as a UI resource under a plugin-chosen name and answers a `resource` (`resourceId`, `contentHash`, `mediaType`, `byteLength`), or `uploadRequired: true` when the host does not hold those bytes for this plugin yet. |
+| `register-resource` | `name`, `contentHash`, `mediaType` | Registers bytes as a UI resource under a plugin-chosen name and answers a `resource` (`resourceId`, `contentHash`, `mediaType`, `byteLength`), or `uploadRequired: true` when the host does not hold those bytes for this plugin yet. For `image/svg+xml` the host draws the document into a PNG, and the `resource` describes that PNG (`image/png`, its hash and length), not the bytes that were sent. |
 | `remove-resource` | `name` | Removes the named resource. An unknown name is not an error. |
 | `register-music-player-artwork` | `name`, `instanceId`, `artworkId`, optional `maxSize` | Registers the artwork of any music player, named by its qualified instance id (`integrationId::instanceId`) and artwork id, as a UI resource under a plugin-chosen name. With `maxSize`, the smallest copy the host keeps that is at least that many pixels on its longer side (128 or 256), or the full-size cover when none is. Needs no upload. Answers a `resource` like `register-resource`, or an empty result with no `resource` when the host knows no such player or artwork. |
 | `origin.report-failure` | `sessionId`, `clientId`, `eventName`, `message` | Shows `message` (localized text) on the client that raised an event in the session, as a failed action is shown. Answers `delivered`, `false` when the session is not the plugin's or the client is no longer attached to it. |
@@ -3894,7 +3985,7 @@ For a major `1` session the host translates rather than refuses: `off`/`on` map 
 
 `tree` and `patch` are opaque JSON: bounded, then forwarded byte-for-byte (unknown members, member order, number formatting survive). A refused snapshot or patch is an error on its own `host.result`: `PAYLOAD_TOO_LARGE`, `RATE_LIMITED`, `INVALID_PAYLOAD`, `SESSION_NOT_FOUND`. See [Serving a view](https://docs.macro-deck.app/ui/views/sessions/).
 
-To register a resource, call `register-resource` first. On `uploadRequired`, send the bytes as an `asset.*` upload of kind `ui-resource` with the same media type, then call `register-resource` once more; a second `uploadRequired` means the upload was lost, not that you should loop. Registering a name again replaces its bytes: the `resourceId` stays, the `contentHash` changes. Registering unchanged bytes under the same name answers the existing handle without an upload. Resources belong to the plugin session: they survive a resumed session, are released when the session ends or is replaced, and are gone after the host restarts. A refused registration is `INVALID_PAYLOAD` (name, media type, or a type that differs from the upload's), `UI_RESOURCE_QUOTA_EXCEEDED` (`maxUiResourceBytesPerPlugin` or `maxUiResourcesPerPlugin`; what the name held is unchanged), `RATE_LIMITED`, or `SESSION_NOT_FOUND` from a session that has been replaced. A host that predates the operations answers `CAPABILITY_UNSUPPORTED` before any bytes are sent. See [Resources](https://docs.macro-deck.app/ui/reference/resources/#registering-your-own-images).
+To register a resource, call `register-resource` first. On `uploadRequired`, send the bytes as an `asset.*` upload of kind `ui-resource` with the same media type, then call `register-resource` once more; a second `uploadRequired` means the upload was lost, not that you should loop. Registering a name again replaces its bytes: the `resourceId` stays, the `contentHash` changes. Registering unchanged bytes under the same name answers the existing handle without an upload. Resources belong to the plugin session: they survive a resumed session, are released when the session ends or is replaced, and are gone after the host restarts. A refused registration is `INVALID_PAYLOAD` (name, media type, a type that differs from the upload's, or an SVG the host refuses; not retryable), `UI_RESOURCE_QUOTA_EXCEEDED` (`maxUiResourceBytesPerPlugin` or `maxUiResourcesPerPlugin`; what the name held is unchanged), `RATE_LIMITED` (retryable; for an SVG also when the host is busy drawing other SVGs or this plugin already has one being drawn, in which case the upload is kept for the retry), or `SESSION_NOT_FOUND` from a session that has been replaced. A refused SVG drops its upload. A host that predates the operations answers `CAPABILITY_UNSUPPORTED` before any bytes are sent; one that predates SVG answers `INVALID_PAYLOAD` for `image/svg+xml` before any bytes are sent. See [Resources](https://docs.macro-deck.app/ui/reference/resources/#registering-your-own-images) and [SVG images](https://docs.macro-deck.app/ui/reference/resources/#svg-images).
 
 `register-music-player-artwork` registers the artwork with the same rules as `register-resource`: the resource belongs to the plugin session, counts against `maxUiResourceBytesPerPlugin` and `maxUiResourcesPerPlugin`, and registering a name again replaces it. The host may re-encode the image, so `mediaType` can differ from the player's. A refusal is `INVALID_PAYLOAD` (name, an `instanceId` or `artworkId` empty or over 512 characters, a `maxSize` that is not positive, or artwork of a media type a UI resource cannot have; not retryable), `ASSET_TOO_LARGE` (artwork over `maxUiResourceBytes`), `UI_RESOURCE_QUOTA_EXCEEDED`, `RATE_LIMITED` (also when the plugin already waits on four lookups), `TIMEOUT` (the player did not answer within 20 seconds; retryable) or `SESSION_NOT_FOUND`. The host answers it off the session's dispatch loop, so the plugin's other callbacks are served while a slow player is asked. A host that predates the operation answers `CAPABILITY_UNSUPPORTED`; one that predates `maxSize` ignores it and registers the full-size cover, at most 640 pixels on its longer side.
 
@@ -4069,8 +4160,8 @@ The SDK side is [Messaging between plugins](https://docs.macro-deck.app/features
   `CAPABILITY_UNAVAILABLE` with reason `messaging_not_declared` for every operation. A `subscriptions`
   call from a session that has since been replaced is `SESSION_NOT_FOUND`: send it again from the new
   session.
-- **Limits.** `publish`, `send` and `request` share a per-plugin budget of 100 calls, refilled at 50 a
-  second, separate from the callback throttle; `subscriptions` is not rate-limited. At most 16 `send`
+- **Limits.** `publish`, `send` and `request` share a per-plugin budget of `maxMessagingCallBurst` (100)
+  calls, refilled at `maxMessagingCallsPerSecond` (50) a second, separate from the callback throttle; `subscriptions` is not rate-limited. At most 16 `send`
   and `request` calls per plugin wait at once, and a handler receives at most 8 at once; beyond either is
   a retryable `RATE_LIMITED`, never queued. `host.cancel` ends a waiting `send` or `request`.
 - **Lifetime.** A plugin's `subscriptions` survive a resume and are removed when its session is replaced
@@ -4132,8 +4223,8 @@ The SDK side is [Video streams](https://docs.macro-deck.app/features/video-strea
   `VideoStreamSessionReason`. A reader maps a name it does not know to `Reconnecting` and `None`.
 - **Limits.** Values past a
   [`VideoStreamLimits`](https://github.com/Macro-Deck-App/Macro-Deck/blob/main/protocol/src/MacroDeck.Plugin.Protocol/Limits/VideoStreamLimits.cs)
-  bound are `INVALID_PAYLOAD`. The api has its own per-plugin budget of 64 calls, refilled at 32 a second,
-  separate from the callback throttle; beyond it is `RATE_LIMITED`.
+  bound are `INVALID_PAYLOAD`. The api has its own per-plugin budget of `maxVideoStreamCallBurst` (64)
+  calls, refilled at `maxVideoStreamCallsPerSecond` (32) a second, separate from the callback throttle; beyond it is `RATE_LIMITED`.
 
 A host without this api answers every `video-streams` invoke with `CAPABILITY_UNSUPPORTED`, and does not
 list `video-stream-provider` in the descriptor's `capabilityKinds`.
@@ -4494,7 +4585,7 @@ Built from the schema:
 | `host.asset.ack` | plugin → host | same as `asset.ack` |
 
 - `totalBytes` is checked against `maxAssetBytes` before a byte is buffered; each chunk's pre-encoding size is bounded by `maxAssetChunkBytes`.
-- The `kind` values are `icon`, `artwork`, `action-icon`, `ui-resource`, `icon-pack`, `android-screenshot`, `companion-screenshot` and `ui-upload`. `android-screenshot`, `companion-screenshot` and `ui-upload` are host to plugin only: the host refuses them in `asset.begin`. A `ui-resource` upload is also refused at `asset.begin` when it is empty, larger than `maxUiResourceBytes` (`ASSET_TOO_LARGE`), or not `image/png`, `image/jpeg`, `image/webp`, `image/gif` or `text/plain` (`INVALID_PAYLOAD`). Its bytes are held in memory for the `ui`/`register-resource` call that follows and are never written to the host's on-disk asset cache. An `icon-pack` upload is held the same way, for the `icon-packs`/`sync-bundled` call that follows.
+- The `kind` values are `icon`, `artwork`, `action-icon`, `ui-resource`, `icon-pack`, `android-screenshot`, `companion-screenshot` and `ui-upload`. `android-screenshot`, `companion-screenshot` and `ui-upload` are host to plugin only: the host refuses them in `asset.begin`. A `ui-resource` upload is also refused at `asset.begin` when it is empty, larger than `maxUiResourceBytes` (`ASSET_TOO_LARGE`), or not `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `text/plain` or `image/svg+xml` (`INVALID_PAYLOAD`). Its bytes are held in memory for the `ui`/`register-resource` call that follows and are never written to the host's on-disk asset cache. An `icon-pack` upload is held the same way, for the `icon-packs`/`sync-bundled` call that follows.
 - One unacknowledged step in flight at a time, never a burst.
 - `index` must equal the next expected index: no reordering, gaps or duplicates.
 - `asset.commit` verifies the final byte count and a recomputed content hash against `asset.begin`.
@@ -4546,9 +4637,7 @@ A reply sets `correlationId` to the `id` it answers. Five types **require** one:
 
 ### Error handling
 
-A protocol-level failure sets `error` instead of `payload`. Default messages are in [the protocol page](https://docs.macro-deck.app/reference/protocol/#errors). The thirty codes, append-only within a protocol major (removing or renaming one requires a version advance):
-
-`PROTOCOL_VERSION_UNSUPPORTED`, `UNKNOWN_MESSAGE_TYPE`, `MALFORMED_ENVELOPE`, `INVALID_PAYLOAD`, `UNAUTHENTICATED`, `PLUGIN_ALREADY_REGISTERED`, `SESSION_EXPIRED`, `SESSION_NOT_RESUMABLE`, `SESSION_REPLACED`, `SESSION_NOT_FOUND`, `CAPABILITY_UNSUPPORTED`, `CAPABILITY_UNAVAILABLE`, `PAYLOAD_TOO_LARGE`, `ASSET_TOO_LARGE`, `QUEUE_OVERFLOW`, `RATE_LIMITED`, `TIMEOUT`, `CANCELLED`, `CORRELATION_UNKNOWN`, `DUPLICATE_IDEMPOTENCY_KEY`, `INTERNAL_ERROR`, `ADB_NOT_ENABLED`, `ADB_NOT_ALLOWED`, `ADB_FAILED`, `UI_RESOURCE_QUOTA_EXCEEDED`, `PLUGIN_ICON_NOT_FOUND`, `ICON_PACK_INVALID`, `ICON_PACK_SYNC_NOT_ALLOWED`, `ICON_NOT_FOUND`, `COMPANION_DEVICES_NOT_ALLOWED`.
+A protocol-level failure sets `error` instead of `payload`. Every code, its default message and which host APIs answer it are listed in [the protocol page](https://docs.macro-deck.app/reference/protocol/#errors). The list is append-only within a protocol major (removing or renaming a code requires a version advance).
 
 #### Close codes
 
@@ -4605,6 +4694,14 @@ Advertised at runtime in the protocol descriptor and again in the session respon
 | `maxUiAttachmentsPerSession` | 16 |
 | `maxUiSessionsPerProvider` | 8 |
 | `maxUiWidgetSessionsPerProvider` | 128 |
+| `maxWidgetTypeRegistrationsPerSecond` / `maxWidgetTypeRegistrationBurst` | 32 / 256 |
+| `maxWidgetTypesPerPlugin` | 1024 |
+| `maxHostCallbacksPerSecond` / `maxHostCallbackBurst` | 10 / 20 |
+| `maxUiResourceRegistrationsPerSecond` / `maxUiResourceRegistrationBurst` | 64 / 2048 |
+| `maxMusicPlayerArtworkRegistrationsPerSecond` / `maxMusicPlayerArtworkRegistrationBurst` | 4 / 16 |
+| `maxWidgetDataWritesPerSecond` / `maxWidgetDataWriteBurst` | 2 / 5 |
+| `maxVideoStreamCallsPerSecond` / `maxVideoStreamCallBurst` | 32 / 64 |
+| `maxMessagingCallsPerSecond` / `maxMessagingCallBurst` | 50 / 100 |
 
 `maxConcurrentInvocations` is how many `capability.invoke` calls the host keeps outstanding to one plugin at
 a time. A call the host stopped waiting on, because its caller cancelled it or it timed out, no longer
@@ -4617,7 +4714,7 @@ past the limit at once with `RATE_LIMITED`.
 
 `maxUiWidgetSessionsPerProvider` counts `widget` and `preview` sessions per viewer, and
 `maxUiSessionsPerProvider` counts `folder` and `screensaver` sessions per viewer and every other surface per
-provider; see [how the UI session limits are measured](https://docs.macro-deck.app/ui/views/sessions/#limits). The `maxUi*` limits are optional in the descriptor; a host predating the `ui` capability omits them.
+provider; see [how the UI session limits are measured](https://docs.macro-deck.app/ui/views/sessions/#limits). The `maxUi*` limits are optional in the descriptor; a host predating the `ui` capability omits them. The three `maxWidgetType*` limits are optional too; a host that predates them charges `widget-types` calls to the per-plugin callback throttle and has no quota.
 
 | Timeout | Value |
 | --- | --- |
@@ -4629,6 +4726,35 @@ provider; see [how the UI session limits are measured](https://docs.macro-deck.a
 | Keep-alive timeout | 60s |
 | Session resume window | 60s |
 | Graceful close | 5s |
+
+#### Rate budgets
+
+Every `PerSecond` / `Burst` pair in the limits table except `maxUiUpdatesPerSecond` / `maxUiUpdateBurst`,
+which is per session, is a per-plugin token bucket: it holds up to `Burst` calls and
+regains `PerSecond` a second, and a call it cannot pay for is a retryable `RATE_LIMITED` that does nothing.
+`maxHostCallback*` is the general callback throttle, which every `host.invoke` pays unless its row under
+[Host callbacks](#host-callbacks) names a budget of its own. A budget counts `host.invoke` calls, not SDK operations,
+and some calls pay two:
+
+- `ui`/`register-resource` and `ui`/`remove-resource` pay `maxUiResourceRegistration*`. The .NET SDK's
+  `RegisterAsync` makes one call, or two when the host does not hold the bytes yet (register, upload,
+  register again), so a plugin that only registers new images can register half of
+  `maxUiResourceRegistrationsPerSecond` a second.
+- `ui`/`register-music-player-artwork` pays both `maxUiResourceRegistration*` and
+  `maxMusicPlayerArtworkRegistration*`.
+- `widgets`/`set-data` pays both `maxWidgetDataWrite*` and `maxHostCallback*`.
+- `ui` tree traffic (`snapshot`, `patch`, `fault`) pays neither and is bounded per session by
+  `maxUiUpdatesPerSecond` / `maxUiUpdateBurst`; `ui`/`origin.*` pays `maxHostCallback*`.
+- `messaging`/`subscriptions` is not charged.
+
+Some `RATE_LIMITED` answers are not budgets and pacing does not avoid them: an SVG `register-resource` while
+the host is busy drawing other SVGs, and `register-music-player-artwork` while the plugin already waits on
+four lookups. Retry those later.
+
+Two budgets are not advertised because they grow with what the plugin has open: `devices`/`key-image` and
+`variables`/`history.read`, see their rows. The rate limits are optional in the descriptor. A host that
+omits one may still enforce it, so treat a missing pair as unknown, not unlimited. The .NET SDK reports them
+on `IIntegrationContext.RateLimits`, see [Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck).
 
 ### See also
 

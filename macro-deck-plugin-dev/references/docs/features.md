@@ -289,7 +289,9 @@ before `AllowAlpha` ignores it.
 and **is still sent to the executor** - never infer anything from a field being hidden.
 
 Set `Platforms` on the definition only when the capability does not exist on other platforms at all
-(hibernation on macOS); the action is then neither listed nor executable there.
+(hibernation on macOS); the action is then neither listed nor executable there. A plugin built on an SDK
+released up to 3.1.0-beta.5 still lists such an action to Macro Deck, which then fails when it runs;
+rebuild on a newer SDK (see [behaviour changes](https://docs.macro-deck.app/ui/reference/compatibility/#behaviour-changes-that-moved-no-version)).
 
 `Role` names a job the action does for Macro Deck itself, one of the `ActionRoles` values, and is `null`
 for an ordinary action. A role fixes the parameters: `ActionRoles.LaunchApplication` takes a required
@@ -383,12 +385,58 @@ A Macro Deck release from before `TemplatedItems` ignores it and passes the item
 | `OwnerWidgetId` | The widget whose flow is running, also inside a script that runs on a widget; `null` for automations, other scripts and other widget-less runs. |
 | `ScriptId` | The script whose flow is running; for a nested **Run Script**, the called script. `null` outside a script, and on a host that predates it. |
 | `AutomationId` | The automation whose flow is running; `null` outside one, inside a script it started, and on a host that predates it. |
+| `TriggerType` | The trigger of the flow this step belongs to, such as `onTouchStart`; see [Press phases and blocks](#press-phases-and-blocks). `null` for an action run on its own, and on a host that predates it. |
+| `BlockId` | The stored id of the block this step runs as; see [Press phases and blocks](#press-phases-and-blocks). `null` for an action run on its own, and on a host that predates it. |
 | `OriginClientId` | The client that pressed, or `null` for a backend-initiated run. |
 | `Interactions`, `Ui` | Ask the originating client a question or open a [modal](https://docs.macro-deck.app/ui/views/modal/). `null` when nobody is there to ask - handle it. |
 | `CallDepth` | Script hops this run is nested behind. Pass it on, incremented, when handing work to another Macro Deck. |
 
 To write the user's variables as this step sees them, script and automation locals included, pass
 `UserVariableContext.From(context)`; see [Scopes](https://docs.macro-deck.app/features/variables/#scopes).
+
+#### Press phases and blocks
+
+`TriggerType` names the trigger of the flow the step belongs to, so one action can behave differently while
+a key is held:
+
+| `TriggerType` | The flow runs |
+| --- | --- |
+| `onTouchStart` | when the press starts |
+| `onTouchEnd` | when the press ends |
+| `onShortPress`, `onLongPress`, `onDoublePress` | for a recognised short, long or double press |
+| `onRun` | as a script, whatever started the script |
+| others, such as `onStateChange` or `onEvent` | for that widget, automation or event trigger |
+
+How a press becomes these triggers is described under [Reporting interactions](https://docs.macro-deck.app/features/devices/#reporting-interactions).
+Compare the value ignoring case, and treat a name you do not know like any other trigger.
+
+`BlockId` is the id the flow stores for the block, so an action can keep state per placed block: two blocks
+of your action on one button get different ids, and each keeps its id across restarts, edits and moves.
+A duplicated or cut-and-pasted block gets a new id. An id is only meaningful within the widget, script or
+automation that owns the flow, so key per-block state by `OwnerWidgetId`, `ScriptId` or `AutomationId`
+together with `BlockId`.
+
+```csharp
+public Task<ActionResult> ExecuteAsync(ActionExecutionContext context)
+{
+	var key = (context.OwnerWidgetId, context.BlockId);
+	if (string.Equals(context.TriggerType, "onTouchStart", StringComparison.OrdinalIgnoreCase))
+	{
+		_held.Add(key);
+	}
+	else if (string.Equals(context.TriggerType, "onTouchEnd", StringComparison.OrdinalIgnoreCase))
+	{
+		_held.Remove(key);
+	}
+
+	return ActionResult.SucceededTask;
+}
+```
+
+Both are `null` when the action runs on its own, outside a flow: a test run of a single action in the
+editor, `POST /api/actions/run` and the MCP run-action tool. A host that predates them never sends them, so
+handle `null` the same way. A widget type's [default action](https://docs.macro-deck.app/ui/views/widget-types/#a-default-short-press-action)
+runs as an `onShortPress` block with a fixed id until the user gives the widget its own Short Press flow.
 
 ### Options that depend on provider state
 
@@ -507,7 +555,8 @@ What that means for an executor:
 - **Failures propagate.** The flow engine does not treat every invoked action as successful: a `Failed`
   result (or an exception) is recorded and the originating client is told.
 - **Cancellation stops the flow.** Pass `context.CancellationToken` to every await.
-- **Widget-less runs are normal.** `OwnerWidgetId`, `Interactions` and `Ui` can all be `null`.
+- **Widget-less runs are normal.** `OwnerWidgetId`, `Interactions` and `Ui` can all be `null`, and so can
+  `TriggerType` and `BlockId` for an action run outside a flow.
 
 #### Long-running work
 
@@ -558,6 +607,26 @@ old behaviour.
 
 `PluginTestHarness.Actions` drives each operation the way the host does - see
 [Testing](https://docs.macro-deck.app/features/testing/).
+
+#### Changing the action list at runtime
+
+A plugin declares its actions when it connects, one per action. If `Actions` changes after that, for
+example once the user configured something, tell the host to read the list again:
+
+```csharp
+using MacroDeck.Plugin.Hosting.Integrations.HostApis; // IPluginCatalogNotifier, injected
+using MacroDeck.Plugin.Protocol.Handshake;             // CapabilityKinds
+
+catalogNotifier.CatalogChanged(CapabilityKinds.Actions);
+```
+
+This also works for a plugin that had no actions when it connected: the host accepts its actions once
+the announcement brings at least one. That acceptance lasts for the session. On a new session the
+host lists only the actions the plugin declares when it connects, so an action added later is missing
+until the plugin announces it again. Announce whenever the list changes after connecting, and once in
+`InitializeAsync` to cover a change made while connecting. Older Macro Deck versions list and run an
+announced action too, but do not show the plugin as providing actions and keep listing the action after
+a reconnect, even when the plugin no longer has it.
 
 ### See also
 
@@ -2789,12 +2858,21 @@ startup profile, so the first surface a rendering provider receives is a deck ra
 This happens once per device. Re-registering, a restart or a reconnect never creates another profile, and
 a device whose profile the user later changes, unassigns or deletes keeps that choice. A device the user
 deletes in device settings is new when it registers again. Devices registered before this behaviour
-existed are left as they are. Nothing is needed from the provider for any of this.
+existed get no starter profile. Nothing is needed from the provider for any of this.
+
+**A device without a usable profile shows the first one.** When a device has no profile assigned, or its
+assigned profile was deleted or is not available (for example a virtual profile whose integration is
+stopped), the host renders the user's first profile, the same one a browser deck opens. The assignment
+itself stays empty or unchanged, and no profile is created. Once the assigned profile is available again,
+or the user assigns one, the device switches to it. Only when the user has no profile at all does the
+device get a surface without a profile.
 
 **Nothing you do deletes a device.** Unregistering takes it offline and stops offering it; the device stays
 so a reconnect is a reuse, not a new row. The same happens when your integration stops or your plugin's
 session drops, so you do not have to unregister everything on the way out. Deleting a device for good is
-the user's decision, in device settings.
+the user's decision: in device settings, or by uninstalling your plugin with its stored data deleted, which
+removes every device it registered together with its profile assignment. An uninstall that keeps the data
+keeps the devices, so a reinstall that registers the same ids finds them again.
 
 A provider-registered device never signs in: it holds no credential or session, sign-out is not offered,
 and its presence is whatever you last reported.
@@ -3127,7 +3205,7 @@ public async Task OnSessionOpenedAsync(IDeviceSession session, CancellationToken
   always `KeySize`.
 - **Cells are the hardware grid**: `Row` and `Column` count from 0 at the top left over the layout's
   single grid region, rows x columns. Every cell has a picture, an empty key included, and a key the
-  current folder does not reach (a smaller folder, no profile assigned) is drawn as background. A widget
+  current folder does not reach (a smaller folder, or no profile at all) is drawn as background. A widget
   outside the hardware grid is not rendered. A layout with no grid region, or several, gets no key images.
 - **First paint:** `GetKeyImageAsync` answers for every cell from the moment the session exists, inside
   `OnSessionOpenedAsync` included, so a device can paint all keys on connect instead of waiting for changes. It returns null for a session without key
@@ -3163,7 +3241,7 @@ public async Task OnSessionOpenedAsync(IDeviceSession session, CancellationToken
   physical keys whatever the profile says. It replaces the profile's widget corner radius and the visual
   capability `CornerRadius` for every shape that is rounded today: widget tiles, empty keys and the border
   ring. A widget spanning several keys is one shape, so it is rounded at its outer corners. A key drawn as
-  plain background (no profile assigned, or outside the folder's grid) has no shape and stays a full
+  plain background (no profile at all, or outside the folder's grid) has no shape and stays a full
   square picture. `0` draws square keys, a value above half the smaller side of the key is clamped to it,
   and the editor shows the profile's corner radius setting as having no effect on the device. Null, the
   default, keeps the profile's radius. A host that predates the property ignores it and rounds by the
@@ -4800,6 +4878,37 @@ does not implement `Locale`, answer the process's current culture with a 24-hour
 `FakeIntegrationContext.Locale.TimeOfDayFormat`. Times inside your own UI trees need none of this: the
 [time component](https://docs.macro-deck.app/ui/components/time/) already follows the reader's language and hour cycle.
 
+### Reading the language
+
+Work that produces text outside a UI session, or hands the language on to another program, should follow
+the language set in Macro Deck rather than the operating system's. Ask `context.Locale` for it, and listen
+for changes:
+
+```csharp
+var language = await context.Locale.GetLanguageAsync();
+speech.Language = language.Name;
+
+context.Locale.LanguageChanged += (_, args) => speech.Language = args.Language.Name;
+```
+
+`GetLanguageAsync` answers a `CultureInfo` named after the culture of the Macro Deck interface, for example
+`de-DE`: the language the user picked in the settings, or the operating system's language when the setting
+follows the system. It is the same culture `TimeOfDayFormat.Culture` carries. `LanguageChanged` is raised
+once with the new language after the user picked another one; saving only the time format raises nothing.
+Handlers subscribed in `InitializeAsync` are released when Macro Deck shuts the integration down or
+initializes it again, and run on a background thread.
+
+Text inside a UI session has its own culture: a [widget](https://docs.macro-deck.app/ui/views/widget/), [page](https://docs.macro-deck.app/ui/views/page/) or
+[dialog](https://docs.macro-deck.app/ui/views/modal/) surface states the `culture` of the person reading it, and is the one to use for
+that surface. Macro Deck fills it from the same setting today, but it belongs to the session, so read the
+language only for text that has no surface.
+
+A plugin's call crosses as `locale`/`language`, and the event follows a `locale` `host.state` push. A Macro
+Deck that predates them, and a context that does not implement them, answer the process's
+`CultureInfo.CurrentUICulture` and never raise the event. In tests, set `FakeIntegrationContext.Locale.Language`,
+which follows `TimeOfDayFormat.Culture` until set, and call `Locale.ChangeLanguage` to act out the user
+switching.
+
 ### Testing translations
 
 ```csharp
@@ -5370,7 +5479,9 @@ Every operation throws `MessageChannelException`. `ErrorCode` says why:
 
 - A command or request waits at most 30 seconds for its handler, which is also the default. Pass a
   shorter `timeout` when you have a better idea of how long an answer is worth waiting for.
-- A plugin can publish, send and request about 50 messages a second, with bursts of up to 100.
+- A plugin can publish, send and request about 50 messages a second, with bursts of up to 100. Read the
+  current values from `context.RateLimits.MessagingCalls`, see
+  [Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck).
 - A plugin can wait on at most 16 commands and requests at once. A handler receives at most 8 at once;
   more are refused with `RateLimited` rather than queued.
 - A plugin can register at most 256 subscriptions, 256 command topics and 256 request topics.
@@ -5619,9 +5730,10 @@ UiResource? cover = await player.GetArtworkAsUiResourceAsync(
 - Use one fixed name per place the cover appears, not one per track. Registering the name again replaces
   its bytes, while a name per track keeps every cover in your quota for the whole session.
 - The registry's rules apply to the artwork. An invalid name, empty data, more than 2 MiB, or a media type
-  Macro Deck does not accept is an `ArgumentException`. Only PNG, JPEG, WebP and GIF are accepted, so SVG
-  is refused. The deck widget copes with some of these by re-encoding on the host, so a cover that shows
-  there can still be refused here.
+  Macro Deck does not accept is an `ArgumentException`. PNG, JPEG, WebP and GIF are registered as they are;
+  an SVG cover is drawn into a PNG by Macro Deck under the rules for
+  [SVG resources](https://docs.macro-deck.app/ui/reference/resources/#svg-images). The deck widget copes with some covers by
+  re-encoding on the host, so a cover that shows there can still be refused here.
 - Exceptions from your own `GetArtworkAsync`, including an `OperationCanceledException`, reach the caller
   unchanged.
 - Await one call before starting the next for the same name. Two overlapping calls can finish out of
@@ -6992,6 +7104,16 @@ Every client call returns a `CapabilityInvocationOutcome`: `Succeeded`, `Error`,
 concurrency limiting and idempotency replay. `harness.Actions` also has `GetOptionsAsync`,
 `GetActionStateAsync` and `GetActionIconAsync`.
 
+`ExecuteInFlowAsync` runs the action as a block of a flow, with the `TriggerType` and `BlockId` the host
+would send ([Press phases and blocks](https://docs.macro-deck.app/features/actions/#press-phases-and-blocks)):
+
+```csharp
+var pressed = await harness.Actions.ExecuteInFlowAsync("hold",
+	ownerWidgetId: "widget-1", triggerType: "onTouchStart", blockId: "block-1");
+var released = await harness.Actions.ExecuteInFlowAsync("hold",
+	ownerWidgetId: "widget-1", triggerType: "onTouchEnd", blockId: "block-1");
+```
+
 ### Testing variables
 
 ```csharp
@@ -7180,14 +7302,20 @@ injected `IMusicPlayerApi`. `Set(players)` replaces the players and raises `Inst
 your code still listens. See
 [Reading every provider's players](https://docs.macro-deck.app/features/music-players/#reading-every-providers-players).
 
-### Storage, time format and User-Agent
+### Storage, time format, User-Agent and call budgets
 
 `harness.Context.Storage` is a `FakeIntegrationStorage` with Macro Deck's key rules and read outcomes:
 `Set` seeds a document, `SetUnreadable` makes a key hold damaged copies, and `Get` reads what your
 integration wrote - see [Integration storage](https://docs.macro-deck.app/features/integration-storage/#testing).
 `harness.Context.Locale.TimeOfDayFormat` sets the time format `IIntegrationContext.Locale` answers, by default
-the invariant culture with a 24-hour clock, and `harness.Context.Http.UserAgent` the User-Agent
-`IIntegrationContext.Http` and an injected `IHostHttp` report.
+the invariant culture with a 24-hour clock, and `harness.Context.Locale.Language` the language it answers,
+which follows that culture until set. `harness.Context.Locale.ChangeLanguage(culture)` sets the language and
+raises `LanguageChanged`, as Macro Deck does when the user picks another one - see
+[Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language). `harness.Context.Http.UserAgent` sets
+the User-Agent `IIntegrationContext.Http` and an injected `IHostHttp` report.
+`harness.Context.RateLimits` is what `IIntegrationContext.RateLimits` reports, by default the budgets a real
+Macro Deck advertises; set it to test how your integration paces itself, see
+[Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck).
 
 ### Testing calendars
 
@@ -8213,7 +8341,7 @@ Macro Deck also bounds what it asks of one plugin at once. Opens, suspends, resu
 at most eight at a time per plugin, and up to 256 more wait, each for at most the capability invoke
 timeout; beyond that, the consumer is told the provider is busy. Closes have their own slots and are never
 dropped. `video-streams` calls from your plugin have their own rate limit, apart from other host calls, so
-a burst of updates cannot delay a button press. When Macro Deck rate limits a `RegisterProviderAsync`,
+a burst of updates cannot delay a button press; `context.RateLimits.VideoStreamCalls` reports it. When Macro Deck rate limits a `RegisterProviderAsync`,
 `NotifyStreamsChangedAsync`, `UpdateSessionAsync` or `CloseSessionAsync`, the SDK retries it a few times
 over about a second and a half, keeping the session's messages in order, and then throws a
 `VideoStreamException` with `Busy`. A session accepts no further updates once you call

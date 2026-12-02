@@ -232,6 +232,19 @@ What did **not** need a major:
   host ignores the field, so a patch carrying only it applies nothing there and `ApplyAsync` returns
   `false`. While a Slider's or History Graph's colour thresholds are on, a stored accent has no visible
   effect.
+- `WidgetDataSnapshot` gained `Placement` (the new `WidgetGridPlacement`), an init property that keeps the
+  record's constructor and deconstruction, and `IWidgetApi` gained the `WidgetsChanged` event, whose default
+  never raises. The `widgets` `get-data` answer gained an optional `placement`, and the `widgets`
+  `host.state` push now also follows folder and profile changes. An older host leaves `placement` out, which
+  the SDK reports as `null`, and pushes no widgets for a changed folder grid; an older plugin ignores the
+  field and receives the same push shape more often. `FakeWidgetApi` gained `RaiseWidgetsChanged`.
+- `IWidgetApi` gained `GetOwnedWidgetsAsync` and the new `OwnedWidgetList` and `OwnedWidget`, crossing as the
+  new `widgets` `list-owned` operation. The default implementation and an older host answer `null`. The
+  `widgets` `host.state` push now always fits `maxMessageBytes`, putting the receiving plugin's own widgets
+  first when it has to leave widgets out; an older host sent such a list whole and the plugin dropped it, so
+  an older plugin on a newer host now gets a partial list and `WidgetsChanged` on a very large deck instead of
+  a stale list and no event. `FakeWidgetApi` answers `GetOwnedWidgetsAsync` from the widgets seeded with
+  `SeedData` and gained `RemoveData`.
 - A provider's widget type can declare `WidgetAppearanceProperty.IconColor` in `AppearanceProperties`, and
   `UiWidgetAppearanceKeys`, `UiWidgetAppearanceValues` and `UiWidgetAppearanceFields` gained `IconColor`.
   Nothing on the wire changed: the declaration is a list of numbers and the patch already carried
@@ -342,6 +355,14 @@ What did **not** need a major:
   `get-data`; an older host answers no data. `IVariableApi` gained `OpenHistoryAsync`, whose default throws a
   `VariableHistoryException` with `Unsupported`, and the `variables` host API gained `history.open`,
   `history.read` and `history.close`; against an older host the SDK reports the history as unsupported.
+- `IWidgetApi` gained `SetWidgetDataAsync`, defaulting to `WidgetDataWriteError.Unsupported`, with the new
+  `WidgetDataWriteResult` and `WidgetDataWriteError` types, and the `widgets` host API gained `set-data` with
+  the error codes `WIDGET_NOT_FOUND`, `WIDGET_NOT_OWNED` and `WIDGET_DATA_INVALID` and the limits
+  `maxWidgetDataBytes`, `maxWidgetDataWritesPerSecond` and `maxWidgetDataWriteBurst`. An implementation
+  written against an earlier SDK keeps compiling and answers `Unsupported`; against an older host the SDK
+  answers `Unsupported` too. A plugin that never writes sees one change: a widget data change made by the
+  type's own provider no longer rebuilds that provider's open widget sessions, and only the provider can
+  make one.
 - `UiWidgetSurfaceAttributes` gained `culture`, with the reader `UiWidgetSurface.Culture`. A provider that
   ignores it, or reads a surface from an older host without it, draws its own text in its default language.
 - While the host is locked, a client's events to a plugin's `widget` or `dialog` session are refused with
@@ -443,6 +464,12 @@ What did **not** need a major:
   methods, `null` arguments included, resolve as before. An older host never sends the new `execute` fields
   and ignores them on `apply` and `create`, so a plugin gets widget and global behaviour there; an older
   plugin never sends them and gets the same on a new host. See [Scopes](https://docs.macro-deck.app/features/variables/#scopes).
+- Press phases and blocks added `ActionExecutionContext.TriggerType` and `BlockId`, the optional
+  `triggerType` and `blockId` fields on the `actions` `execute` arguments, and
+  `ActionsTestClient.ExecuteInFlowAsync`, all within major `3` and the `actions` capability version `1`.
+  An older plugin skips the unknown fields and runs as before; an older host never sends them, which a newer
+  plugin reads as `null`, the same as an action run outside a flow. See
+  [Press phases and blocks](https://docs.macro-deck.app/features/actions/#press-phases-and-blocks).
 - Script and automation variables are another one-way step for the host's own data: once a variable local
   to a script or an automation exists, the persisted user-variables file cannot be read by a Macro Deck
   release from before them, which then starts without any user variables. Downgrading the host is
@@ -507,6 +534,33 @@ What did **not** need a major:
 - [UI resources](https://docs.macro-deck.app/ui/reference/resources/) accept `text/plain`, served as UTF-8, for the text of a code
   input. Nothing changed for the image types. An older host refuses a text registration, which throws
   `UiResourceException` with `Failed`.
+- [UI resources](https://docs.macro-deck.app/ui/reference/resources/#svg-images) accept `image/svg+xml`, which the host checks and
+  draws into a PNG, with `UiResourceRules.SvgMediaType`, `RegistrableMediaTypes` and
+  `IsRegistrableMediaType` added to the protocol package, all within major `3`. `SupportedMediaTypes` keeps
+  meaning the types a resource is served as, so clients never receive SVG from a plugin. An older host
+  refuses an SVG registration with `INVALID_PAYLOAD`, which throws `UiResourceException` with `Failed`; a
+  plugin built against an older SDK refuses the media type itself with an `ArgumentException`.
+- [Widget type registration](https://docs.macro-deck.app/ui/views/widget-types/#how-many-types-and-how-fast) moved `widget-types`
+  `register` and `unregister` off the per-plugin callback throttle onto a budget of their own, added a
+  quota of widget types per plugin with the error code `WIDGET_TYPE_QUOTA_EXCEEDED`, and the optional
+  `maxWidgetTypeRegistrationsPerSecond`, `maxWidgetTypeRegistrationBurst` and `maxWidgetTypesPerPlugin`
+  descriptor limits, all within major `3`. A plugin built before it gets more room and keeps working; an
+  older host omits the limits and refuses past the callback throttle as before.
+- [Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language) added `ILocaleApi.GetLanguageAsync`,
+  a default interface member answering the process's `CultureInfo.CurrentUICulture`, the
+  `ILocaleApi.LanguageChanged` event, a default that never raises, and `LanguageChangedEventArgs`; the
+  `locale` host API gained `language` and a revisioned `locale` `host.state` push, all within major `3`. An
+  `ILocaleApi` implemented before it keeps compiling and loading. An older host answers `language` with
+  `CAPABILITY_UNSUPPORTED`, which the SDK turns into the process's UI culture, and pushes nothing, so the
+  event never fires; an older SDK ignores the push. `FakeLocaleApi` gained `Language` and `ChangeLanguage`.
+- [Rate budgets](https://docs.macro-deck.app/reference/websocket/#rate-budgets) added the optional descriptor limits
+  `maxHostCallbacksPerSecond` / `maxHostCallbackBurst`, `maxUiResourceRegistrationsPerSecond` /
+  `maxUiResourceRegistrationBurst`, `maxMusicPlayerArtworkRegistrationsPerSecond` /
+  `maxMusicPlayerArtworkRegistrationBurst`, `maxWidgetDataWritesPerSecond` / `maxWidgetDataWriteBurst`,
+  `maxVideoStreamCallsPerSecond` / `maxVideoStreamCallBurst` and `maxMessagingCallsPerSecond` /
+  `maxMessagingCallBurst`, and `IIntegrationContext.RateLimits`, a default interface member answering
+  `HostRateLimits.Unknown`, all within major `3`. The budgets themselves did not change. An older plugin
+  ignores the limits; an older host omits them and the SDK reports each budget as unknown.
 - Localization moved the **UI model** major, not this one - see [the localization major](#the-localization-major).
 
 **Negotiation happens exactly once**, in `POST /api/plugins/sessions`:
@@ -601,6 +655,11 @@ badge.
 (`UiConfigSection`), the properties `modified` and `memoryKey`, and the `reset` config event
 (`UiConfigEvents.Reset`); `UiModelVersions` did not move. An older reader declines the type and draws the
 node's explicit fallback, and never sends `reset`.
+
+[Disabling a button](https://docs.macro-deck.app/ui/views/configuration/#disabling-a-button) added `disabled` on `button`
+(`UiConfigButton.Disabled`), reusing the property name inputs already carry; `UiModelVersions` did not move.
+An older reader ignores it, draws the button enabled and raises `activate`, so the handler still checks the
+condition.
 
 #### What "maintained per major" means in practice
 

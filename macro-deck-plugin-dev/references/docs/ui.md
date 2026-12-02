@@ -1215,6 +1215,7 @@ profile's rule decides which of the two a new feature is. [Modifiers](https://do
 | `railTitle` on `split`; `label`, `description`, `icon`, `badge`, `severity` and `selected` on `list-item`; `icon`, `title` and `text` on `empty-state` | Properties of the new types | Only a reader that knows the types reads them. |
 | `section` (`UiConfigSection`), its `modified` and `memoryKey` properties, and the `reset` config event | A configuration type, properties and an event name | Declines the type and draws the node's explicit `fallback`; without one, nothing. Never sends `reset`. See [Collapsible sections](https://docs.macro-deck.app/ui/views/configuration/#collapsible-sections). |
 | `variant` and `iconWithLabel` on `button` | Properties | Ignores them and draws an ordinary button, icon-only when it has an `icon`. |
+| `disabled` on `button` | A property | Ignores it, draws the button enabled and raises `activate` when it is clicked, so the handler has to check the condition itself. See [Disabling a button](https://docs.macro-deck.app/ui/views/configuration/#disabling-a-button). |
 | `align`, `gap` and `variant` (`card`) on `stack` | Properties | Ignores them and draws a plain stack, packed at the start with the usual spacing; an `accent` on it then keeps its old meaning. |
 | `badge` on `heading` | A property | Ignores it and draws the caption alone. |
 | `ui.first-fit`, component version 1 | A type | Draws the node's `fallback`. One is invented when you set none: a copy of the last layout, the one that is always acceptable. When it decides whether the tile's own press belongs to a control, it walks every layout - see [First fit](https://docs.macro-deck.app/ui/components/first-fit/#older-readers-and-readers-that-cannot-measure). |
@@ -1260,6 +1261,7 @@ against it.
 | A UI event whose payload is an explicit JSON `null` reaches an out-of-process plugin as a `Null` element in `UiEvent.Data` and `UiEventData.Raw`, instead of as no payload. A `change` with `null` therefore clears an input whose value type can be null | SDK released after 3.0.1 | A plugin rebuilt on this SDK sees the same payload a built-in integration always saw, and a cleared `UiStringInput` or `UiIconReferenceInput` keeps its cleared value. A handler that checked `Raw is null` to detect a `null` payload checks `ValueKind` instead. A plugin built on an older SDK keeps refusing such a `change` until it is rebuilt; the host sends the same bytes either way. See [Reading the payload](https://docs.macro-deck.app/ui/concepts/events/#reading-the-payload). |
 | A provider's widget type that lists `WidgetAppearanceProperty.IconColor` in `AppearanceProperties` is offered by the **Set Icon Color** action, which writes the colour to the widget's `iconColor` data key | Released after 3.1.0-beta.3 | A type that already listed the value, which older releases ignored, now gets `iconColor` written when a user runs the action on one of its widgets, provided its `DataSchema` accepts the key. A type that does not list it is unaffected. See [Standard appearance](https://docs.macro-deck.app/ui/views/widget-types/#standard-appearance). |
 | A device session's `CurrentSurface` before the host's first push, the placeholder `DeviceSurface.Empty`, has revision 0 instead of 1 | SDK released after 3.1.0-beta.3 | A device provider rebuilt on this SDK that renders `CurrentSurface` when its session opens no longer drops the host's first surface, which still has revision 1. A provider that checked for revision 1 to recognise the placeholder compares with `DeviceSurface.Empty` instead. A plugin built on an older SDK sees revision 1 there as before; every host numbers its pushes the same way. See [Receiving and rendering a session](https://docs.macro-deck.app/features/devices/#receiving-and-rendering-a-session). |
+| A plugin's answer to `actions` `describe` lists only the actions whose `Platforms` include the operating system it runs on, as its declaration already did | SDK released after 3.1.0-beta.5 | A plugin rebuilt on this SDK no longer offers an action restricted to another platform, neither when it connects nor after it announces a changed action list, and `PluginTestHarness.Actions` describes the same set. A plugin built on an older SDK keeps listing such an action; running it still fails with `CAPABILITY_UNAVAILABLE`. Actions available on every platform are unaffected. See [Actions](https://docs.macro-deck.app/features/actions/). |
 
 ## Patches
 
@@ -1371,8 +1373,8 @@ one you build yourself: it carries the `contentHash` that makes clients fetch ne
   the new picture; a client still holding the old hash is sent the current bytes without caching them.
   Registering the same bytes under the same name again costs no upload.
 - **Media types** are `image/png`, `image/jpeg`, `image/webp` and `image/gif`, plus `text/plain` (UTF-8)
-  for the text of a [code input](https://docs.macro-deck.app/ui/views/configuration/#code-input). SVG is not accepted from a plugin, the
-  same rule as for icons a plugin supplies. PNG and JPEG are the safe choice for photos. Text is served as
+  for the text of a [code input](https://docs.macro-deck.app/ui/views/configuration/#code-input), and `image/svg+xml`, which Macro Deck
+  draws into a PNG (see [SVG images](#svg-images)). PNG and JPEG are the safe choice for photos. Text is served as
   `text/plain; charset=utf-8` under the same `nosniff` and sandbox rules as every resource, so a browser
   never runs it. A Macro Deck release from before text resources refuses the upload, and the
   registration throws `UiResourceException` with `Failed`; a plugin built against an SDK from before them
@@ -1406,7 +1408,42 @@ full-size cover, which saves quota; a Macro Deck that predates `maxSize` ignores
 full-size cover, at most 640 pixels on its longer side.
 
 In tests, `FakeIntegrationContext.UiResources` is a `FakeUiResourceRegistry` that applies the same rules and
-exposes what was registered, and `MacroDeckTestHost` answers registrations over the wire.
+exposes what was registered, and `MacroDeckTestHost` answers registrations over the wire. SVG is the
+exception: the fake keeps an SVG's bytes and media type as given, without checking or drawing it, so test a
+document's acceptance against a running Macro Deck.
+
+#### SVG images
+
+Register an SVG with the media type `image/svg+xml` and Macro Deck draws it for you, so your plugin needs no
+rendering library of its own:
+
+```csharp
+var logo = await context.UiResources.RegisterAsync("logo", svgBytes, "image/svg+xml");
+```
+
+- **Every client gets a bitmap.** Macro Deck draws the document into a PNG 512 pixels on its longer side,
+  keeping its aspect ratio, and serves that. The handle you get back is `image/png`, and its `contentHash` and
+  `byteLength` are the PNG's, not your SVG's. Registering the same SVG under the same name again answers the
+  same handle without an upload. The PNG counts against your quota; the SVG counts against
+  `maxUiResourceBytes` before Macro Deck reads it.
+- **The document must stand on its own.** It is refused when it uses an entity other than the five XML ones,
+  has a processing instruction, a `script` or `foreignObject` element, an event handler attribute
+  (`onload`, `onclick` and the like), a backslash escape in its styles or SVG attributes, an `@import`, or a
+  reference to anything outside itself: every `href` and `url(...)` must point to an `id` in the same
+  document, so other files, web addresses and `data:` URLs are all refused. A document type declaration,
+  such as the SVG 1.1 one many editors write, is ignored and never read. Editor metadata in other
+  namespaces may contain backslashes, for example a Windows file path, but a `style` attribute is checked
+  like any other whatever its namespace. The root must be an `svg` element in the SVG namespace.
+- **It must be drawable in bounded time.** A document that nests elements more than 64 levels deep, expands
+  through `use`, markers, patterns and other references to more than 10,000 drawn elements or 256 filter
+  primitives, asks for more than 8 turbulence octaves, or takes longer than 2 seconds to draw is refused.
+- **Animations are not played.** `animate`, `set` and the other animation elements are left out, so you get
+  the picture as it stands before any animation.
+- **Errors.** A refused document throws `UiResourceException` with `Failed`, and its message says why. When
+  Macro Deck is busy drawing other SVGs it throws `RateLimited`: try again later. A Macro Deck release from
+  before SVG resources refuses the media type with the same `Failed` (`INVALID_PAYLOAD` on the wire), so a
+  plugin cannot tell an older Macro Deck from a refused document; a plugin built against an SDK from before
+  them refuses the media type itself with an `ArgumentException`.
 
 ### Icons from your bundled icon packs
 
@@ -1475,7 +1512,10 @@ In tests, `FakeUiResourceRegistry.AddIcon(iconId, bytes, mediaType)` makes an ic
 `maxUiResourceBytes` bounds both a `UiResource`'s **declared** `byteLength` and the bytes the host's
 resource store accepts for one resource, so a declaration can never promise more than the host will
 serve. A `byteLength` of `null` is accepted. `maxUiResourceBytesPerPlugin` and `maxUiResourcesPerPlugin`
-bound what one plugin may have registered at once. They are `maxUi*` limits, listed with every other
+bound what one plugin may have registered at once. `maxUiResourceRegistrationsPerSecond` and
+`maxUiResourceRegistrationBurst` bound how fast one plugin may register and remove resources; a
+registration of bytes Macro Deck does not hold yet counts twice, see
+[Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck). They are `maxUi*` limits, listed with every other
 protocol limit in [Plugin WebSocket protocol](https://docs.macro-deck.app/reference/websocket/#limits-and-timeouts); read them from the
 protocol descriptor or the session response rather than hard-coding them - see
 [Serving a view](https://docs.macro-deck.app/ui/views/sessions/#limits) for the rest of the `maxUi*` family.
