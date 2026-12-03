@@ -3000,15 +3000,15 @@ stays open, the next press works:
 
 | Result | Meaning |
 | --- | --- |
-| `Accepted` | The host took it. For a `ShortPress` or `LongPress` on a tile a plugin or integration serves, or on a Slider, it can mean *queued*: see below. On a Slider it does not mean a value was written. |
+| `Accepted` | The host took it. For a `ShortPress` or `LongPress` on a tile a plugin or integration serves, or on a Slider, and for every `Analog`, it can mean *queued*: see below. On a Slider it does not mean a value was written. |
 | `Rejected` + `WidgetNotOnSurface` | The press raced a surface push. Re-render the newest surface. |
 | `Rejected` + `HostLocked` | The host is locked and runs nothing until unlocked. |
 | `Rejected` + `TriggerFailed` | The widget was edited or deleted between push and press. |
 | `Rejected` + `SessionNotFound` | The host no longer holds the session; `Closed` follows. |
-| `NotSupported` | A contract kind with no widget model yet. |
+| `NotSupported` | A contract kind with no widget model yet, or an `Analog` without a usable `Value` or aimed at a widget that cannot take one. |
 
-Only `Press`, `Release`, `ShortPress` and `LongPress` execute today; every other `DeviceInteractionKind` is
-answered `NotSupported`.
+Only `Press`, `Release`, `ShortPress`, `LongPress` and, on a slider, [`Analog`](#dragging-a-slider) execute
+today; every other `DeviceInteractionKind` is answered `NotSupported`.
 
 | You send | The host fires |
 | --- | --- |
@@ -3059,12 +3059,18 @@ already tells short from long, send `ShortPress`/`LongPress` instead of a `Press
 
 #### Stepping a Slider
 
-A key has no analog input, so a short press on the built-in Slider moves it one step further, and a press at
-the top wraps it back to the start. The host does the stepping: send an ordinary `ShortPress`, or a
+A key has no analog input, so a short press on the built-in Slider moves it one step up and a long press
+moves it one step down, by the same amount. Both ends stop: a short press at the top and a long press at the
+bottom change nothing. The host does the stepping: send an ordinary `ShortPress` or `LongPress`, or a
 `Press`/`Release` pair, and the Slider writes its variable as if the user had dragged it there. A Slider
-always advertises `Press`, `Release` and `ShortPress`, whatever flows it carries. A host that predates this
-advertises nothing for a Slider and a press there changes nothing, so a provider that follows
-`SupportedInteractions` works against both.
+always advertises `Press`, `Release`, `ShortPress` and `LongPress`, whatever flows it carries, and `Analog`
+for [dragging](#dragging-a-slider).
+
+Older hosts differ, and a provider that follows `SupportedInteractions` works against all of them:
+
+- A host that predates stepping advertises nothing for a Slider, and a press there changes nothing.
+- Macro Deck 3.1.0-beta.4 and 3.1.0-beta.5 advertise `Press`, `Release` and `ShortPress`. A short press steps
+  up and wraps from the top back to `0`, and a long press moves nothing.
 
 The step is measured on the Slider's track, from `0` at its minimum to `1` at its maximum, using the level
 and step the Slider's own [`ui.slider`](https://docs.macro-deck.app/ui/components/slider/) node carries:
@@ -3072,16 +3078,19 @@ and step the Slider's own [`ui.slider`](https://docs.macro-deck.app/ui/component
 - **Press step:** the node's step when it is at least `0.1`. A smaller step is multiplied by the smallest
   whole number that makes it at least `0.1`, so a `0..100` Slider with step `1` moves in tens and stays on
   its own grid. Without a usable step the press step is `0.1`.
-- **Next level:** the current level plus the press step, capped at `1`, then snapped to the node's step and
-  clamped to `0..1`. A `0..100` Slider with step `1` at `95` goes to `100`, not back to `0`.
-- **Wrap:** at the top the next press goes to `0`. The top is `1`, or the last level the step grid reaches
-  below it, such as `0.9` for a step of `0.3`, so a press never skips a top the Slider can show.
+- **Next level:** the current level plus the press step for a short press, minus it for a long press, kept
+  within `0..1`, then snapped to the node's step. A `0..100` Slider with step `1` at `95` goes up to `100`,
+  and at `5` it goes down to `0`.
+- **Ends:** a press that would not move the Slider in its own direction sends nothing. The top is `1`, or the
+  last level the step grid reaches below it, such as `0.9` for a step of `0.3`. A level above that grid top,
+  which a variable can hold, is not pulled down by a short press.
 
 A few consequences for a provider:
 
-- **Short presses only.** A `Press` held past the long-press threshold is a long press and moves nothing;
-  `LongPress` is not advertised. Double taps are not recognised: each tap steps, and a Slider's Double Tap
-  action and any press flows it carries do not run from a hardware deck.
+- **One step per press.** A `Press` held past the long-press threshold steps down once, when the threshold
+  passes, and its `Release` adds nothing. Holding longer does not repeat. Double taps are not recognised:
+  each tap steps up, and a Slider's Double Tap action and any press flows it carries do not run from a
+  hardware deck.
 - **The verdict.** The press is answered like one on a plugin tile (see above): `Accepted` can mean
   *queued*, and it does not mean the value was written: a variable that cannot be written or a range that is
   not usable refuses the change inside the Slider without a `Rejected`. A locked host still answers
@@ -3090,6 +3099,61 @@ A few consequences for a provider:
   level when the variable has not reported the first write yet. A variable that is unavailable reads as
   its minimum, so a press then steps from there.
 - **The key does not show the level.** The surface carries the Slider's label and colours, not its value.
+
+#### Dragging a Slider
+
+A touchscreen or a fader can do better than stepping: `Analog` reports put the Slider at absolute positions
+on its track. `Value` is the position, from `0` at the Slider's minimum to `1` at its maximum. Send one
+report for each position the finger or fader passes. A device showing [key images](#key-images) maps a
+touch with the picture's `Slider`, in the picture's own pixels:
+
+```csharp
+if (keyImage.Slider is { } slider
+	&& x >= slider.Left && x <= slider.Left + slider.Width
+	&& y >= slider.Top && y <= slider.Top + slider.Height)
+{
+	var dx = slider.EndX - slider.StartX;
+	var dy = slider.EndY - slider.StartY;
+	var level = ((x - slider.StartX) * dx + (y - slider.StartY) * dy) / (dx * dx + dy * dy);
+
+	await session.SendInteractionAsync(new DeviceInteraction
+	{
+		Kind = DeviceInteractionKind.Analog,
+		Target = new DeviceInteractionTarget { WidgetId = slider.WidgetId },
+		Value = Math.Clamp(level, 0, 1),
+		SurfaceRevision = session.CurrentSurface.Revision
+	});
+}
+```
+
+A fader, or a device that draws keys itself, sends its own position along the Slider.
+
+The host turns the reports into a drag exactly like one on screen, and the Slider writes its variable as
+it does for that drag. A host that predates this does not advertise `Analog` and answers it with
+`NotSupported`, so a provider that sends only advertised kinds falls back to [stepping](#stepping-a-slider)
+on its own.
+
+- **Snapping.** Each position is clamped to `0..1` and snapped to the step of the Slider's own
+  [`ui.slider`](https://docs.macro-deck.app/ui/components/slider/) node, and the Slider then rounds it onto its variable's grid as it
+  does on screen. A `0..100` Slider with step `10` sent `0.46` lands on `50`.
+- **While the reports keep coming**, the Slider moves to the newest position at most every 100 ms, and the
+  positions in between are dropped. A variable that is written only on release, such as a music player's
+  track position, is not written yet.
+- **The drag ends** once no report has arrived for 300 ms: the last position is committed, as when the
+  user lets go on screen. There is nothing to report at the end of a drag. Report at least every 300 ms
+  while the finger moves, or each pause commits on its own: for a variable written only on release, such
+  as the track position, each commit is a separate seek. A report after the commit starts a new drag.
+- **Do not send `Press` or `Release` for a drag.** A press on a Slider steps it.
+- **The verdict.** `Accepted` means queued, never that a value was written, as for a press on a Slider. A
+  locked host answers `Rejected` + `HostLocked`, a widget not on the surface `Rejected` +
+  `WidgetNotOnSurface`, and a report whose `Value` is missing or not a finite number `NotSupported`. A drag
+  the host locks during, or whose session closes, commits nothing.
+- **Plugin tiles.** A tile that a plugin or integration serves takes `Analog` too when the control that
+  claims its press is a `ui.slider` declaring `change`, and drags that slider the same way: `adjust` while
+  the reports keep coming, if the slider declares it, and one `change` at the end. The host cannot know
+  that before it asks the tile's tree, so such a tile never advertises `Analog`, but its key pictures carry
+  the slider; on any other tile the report is `Accepted` and changes nothing. Every other built-in widget
+  answers `NotSupported`.
 
 ### Fetching icons
 
@@ -3226,7 +3290,8 @@ public async Task OnSessionOpenedAsync(IDeviceSession session, CancellationToken
 - **Rate:** Macro Deck caps updates at the layout's `Visuals.MaxUpdatesPerSecond`, or 30 per second when
   that is unset.
 - **Press feedback:** a `Press` the host accepts redraws every key of that widget in the pressed look (the
-  tile slightly smaller and lightened, as in the web client) and raises those pictures through
+  tile lightened and drawn at 85% of its size inside a black frame, the way a hardware deck shows a held
+  key) and raises those pictures through
   `KeyImageChanged`; the `Release` raises the resting pictures again. The pressed look stays on the keys
   for at least 60 ms after it was raised, so a short tap is visible, and a `ShortPress` or `LongPress`
   shows it for that long. The pictures are drawn beside the press, never in its way: the interaction result
@@ -3267,6 +3332,24 @@ public async Task OnSessionOpenedAsync(IDeviceSession session, CancellationToken
 - **Interactions do not change.** Keep reporting presses with the widget ids of `CurrentSurface`, which
   still arrives as before; the picture of a key and the widget at that position come from the same
   surface.
+- **Sliders on a picture:** a picture that shows a slider a touch can [drag](#dragging-a-slider) carries
+  `DeviceKeyImage.Slider`, null on every other picture. It says where that slider lies on this picture, in
+  pixels of the picture as you receive it (after mirroring and rotation), and which widget to report for:
+
+  | Member | Meaning |
+  | --- | --- |
+  | `WidgetId` | The widget an `Analog` report for this slider targets. |
+  | `StartX`, `StartY` | Where the level is `0`. |
+  | `EndX`, `EndY` | Where the level is `1`. |
+  | `Left`, `Top`, `Width`, `Height` | The part of the slider on this picture: a touch inside it drags the slider. |
+
+  The level under a touch at (`x`, `y`) is its projection onto the line from start to end, clamped to
+  `0..1`. That is the same mapping a pointer gets on screen: the slider's whole extent, bottom to top for a
+  vertical one. On a slider spanning several keys each picture carries the slider with the same line, so
+  the start or end lies outside the picture. The built-in Slider has it, and so does a tile a plugin
+  serves when the control that claims its press is a `ui.slider` declaring `change`. A pressed picture
+  carries the same geometry as the resting one, and a picture whose geometry changes is sent again even
+  when its pixels did not. A host that predates it never sets it.
 
 A plugin receives the pictures over `session.key-images` (inline, or over `host.asset.*` when one is too
 large for a message) and fetches a cell with the `devices` host API's `key-image`; the session hides both.
