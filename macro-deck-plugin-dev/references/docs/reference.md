@@ -950,6 +950,7 @@ A plugin implements the same SDK contracts as an in-process integration, but the
 | Companion devices (`ICompanionDeviceApi`) | Yes | Differs | The same devices, commands, screenshots and results. A built-in integration reads it from `IIntegrationContext.CompanionDevices` and always has access; a plugin also needs `host:companion-devices` and the user's consent, reads `Access` and `Devices` from the last `companion-devices` push, so `Access` is `Unsupported` and `Devices` empty until the host has pushed once, and is limited to 8 MiB per screenshot and four calls in flight - see [Companion devices](https://docs.macro-deck.app/features/companion-devices/). |
 | Companion device entries (`ICompanionDeviceConfigEntries`) | Yes | Differs | Declared as `companion-device-entries`. Entries are created only for one owner, and a built-in integration that asks for them, such as the built-in Companion integration, always comes before a plugin; a plugin owner gets them only while the plugin may use Companion devices; the entry is prepared through `config-entries` like any stored entry - see [A configuration entry per device](https://docs.macro-deck.app/features/companion-devices/#a-configuration-entry-per-device). |
 | Desktop notifications (`IIntegrationContext.DesktopNotifications`) | Yes | Differs | The same shell-first path to the operating system. A built-in integration always may show them; a plugin also needs `host:desktop-notifications` and reads `IsSupported` from the `desktop-notifications` push sent on registration, so it is `false`, and `ShowAsync` shows nothing, until that push arrives - see [Desktop notifications](https://docs.macro-deck.app/features/notifications/#desktop-notifications). |
+| Web pages on the computer (`IIntegrationContext.Browser`) | Yes | Differs | The same grant: one page within 10 seconds of one of the integration's actions running, as a flow step or on its own, or a discrete user event on its UI, and none while the computer is locked. A built-in integration always may open pages; a plugin also needs `host:browser`, pays its callback budget for each call and can be answered `Throttled`, and reads `IsSupported` from the `browser` push sent on registration, so it is `false`, and `OpenAsync` answers `Unsupported`, until that push arrives - see [Opening web pages on the computer](https://docs.macro-deck.app/features/host-browser/). |
 | Messaging (`IIntegrationContext.Messages`) | Yes | Same | Plugins and built-in integrations share one broker and one set of topics; a plugin's handlers are unreachable while it reconnects - see [Messaging between plugins](https://docs.macro-deck.app/features/messaging/). |
 | Host callbacks (`IIntegrationContext`) | Yes | Same | Host APIs cross the protocol or use pushed snapshots instead of object references - see [Host callbacks](#host-callbacks). |
 | Synchronous catalogs | Yes | Differs | Serve the last `describe` snapshot until `state.update` refreshes it. |
@@ -1562,10 +1563,14 @@ build (or one with `--rid`) and fails when a declared entrypoint is missing from
 #### Runtime
 
 **Prefer `FrameworkDependent` with `dotnetVersion` `"10.0"`** for a .NET plugin; it is what
-[`new`](https://docs.macro-deck.app/cli/new/#macrodeck-buildjson) generates. Packaged Macro Deck ships a .NET runtime
-(`Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` 10.0, the patch its own release was built and
-tested on) and runs the host itself on it, so a framework-dependent plugin carries no runtime: about
-0.7 MB compressed per platform for the template plugin, against about 43 MB self-contained.
+[`new`](https://docs.macro-deck.app/cli/new/#macrodeck-buildjson) generates. Packaged Macro Deck ships the .NET 10 and .NET 11
+runtimes side by side (`Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` of each) and runs the host
+itself on .NET 11, so a framework-dependent plugin carries no runtime: about 0.7 MB compressed per platform
+for the template plugin, against about 43 MB self-contained.
+
+A plugin built for .NET 11 declares `dotnetVersion` `"11.0"` and runs on the bundled .NET 11 runtime. It
+then needs a Macro Deck release that ships .NET 11; one that ships only .NET 10 looks for a system install
+instead. A .NET 10 plugin runs on every release, which is why `new` keeps generating .NET 10 plugins.
 
 The host launches a framework-dependent entrypoint with `dotnet <executable>` and picks the runtime as
 follows:
@@ -1647,16 +1652,17 @@ Recommended. Array of unique strings. Known vocabulary, one per host callback su
 
 | Group | Permissions |
 | --- | --- |
-| Host | `host:variables`, `host:user-variables`, `host:config`, `host:deck`, `host:scripts`, `host:widgets`, `host:notifications` (also covers interactive notifications), `host:action-interactions`, `host:devices`, `host:variable-values`, `host:layouts`, `host:folder-views`, `host:widget-types`, `host:event-bindings`, `host:screensavers`, `host:adb`, `host:messaging`, `host:video-streams`, `host:companion-devices`, `host:desktop-notifications` |
+| Host | `host:variables`, `host:user-variables`, `host:config`, `host:deck`, `host:scripts`, `host:widgets`, `host:notifications` (also covers interactive notifications), `host:action-interactions`, `host:devices`, `host:variable-values`, `host:layouts`, `host:folder-views`, `host:widget-types`, `host:event-bindings`, `host:screensavers`, `host:adb`, `host:messaging`, `host:video-streams`, `host:companion-devices`, `host:desktop-notifications`, `host:browser` |
 | Other | `events:publish`, `assets:upload`, `net:outbound`, `fs:user-files`, `process:spawn`, `device:usb` |
 
 - Unknown permission: warning (`unknown-permission`), still installs. Not an enum on purpose.
 - Duplicate: rejected.
 - **Declared, validated, persisted and exposed.** The host enforces only `host:adb`,
-  `host:companion-devices` and `host:desktop-notifications`: an installed plugin that does not declare one
-  cannot use the `adb`, the `companion-devices` or the `desktop-notifications` host API, see
-  [Android devices](https://docs.macro-deck.app/features/android-devices/), [Companion devices](https://docs.macro-deck.app/features/companion-devices/) and
-  [Desktop notifications](https://docs.macro-deck.app/features/notifications/#desktop-notifications). Every other permission is
+  `host:companion-devices`, `host:desktop-notifications` and `host:browser`: an installed plugin that does not
+  declare one cannot use the `adb`, the `companion-devices`, the `desktop-notifications` or the `browser`
+  host API, see [Android devices](https://docs.macro-deck.app/features/android-devices/), [Companion devices](https://docs.macro-deck.app/features/companion-devices/),
+  [Desktop notifications](https://docs.macro-deck.app/features/notifications/#desktop-notifications) and
+  [Opening web pages on the computer](https://docs.macro-deck.app/features/host-browser/). Every other permission is
   enforced nowhere. See
   [the security model](https://docs.macro-deck.app/policies/security/#permissions-declared-not-enforced).
 
@@ -3092,7 +3098,7 @@ host restarts; hosts that predate it omit both fields, which read as an empty li
 arrive out of order, so apply one only when its revision is higher than the last one applied in this
 session, always apply revision 0, and reset the last applied revision when a session is not resumed.
 
-The `adb` snapshot, pushed per plugin, follows the same revision rule. It is one of the three host APIs a
+The `adb` snapshot, pushed per plugin, follows the same revision rule. It is one of the four host APIs a
 plugin may be refused by its manifest: see [the WebSocket reference](https://docs.macro-deck.app/reference/websocket/#adb).
 
 The `companion-devices` host API (`wait`, `send`, `request`, `screenshot`) is another, gated by
@@ -3110,6 +3116,15 @@ pushes nothing, which `MacroDeck.Plugin.Hosting` reports as `IsSupported` `false
 shows nothing; an older plugin ignores the push. See
 [`desktop-notifications`](https://docs.macro-deck.app/reference/websocket/#desktop-notifications) and
 [Desktop notifications](https://docs.macro-deck.app/features/notifications/#desktop-notifications).
+
+The `browser` host API (`open`) is the fourth, gated by `host:browser`, and was added additively in major `3`
+with a per-plugin push, sent on registration, of whether the plugin may open web pages on the computer Macro
+Deck runs on. The host also opens a page only within 10 seconds after one of the plugin's actions ran
+or a discrete user event reached one of its UI sessions, one page per such interaction, and answers any other
+call with a result rather than an error. A host that predates it answers `CAPABILITY_UNSUPPORTED` and pushes
+nothing, which `MacroDeck.Plugin.Hosting` reports as `IsSupported` `false` and an `OpenAsync` that answers
+`Unsupported`; an older plugin ignores the push. See [`browser`](https://docs.macro-deck.app/reference/websocket/#browser) and
+[Opening web pages on the computer](https://docs.macro-deck.app/features/host-browser/).
 
 The `music-players` host API (`album-color`) was added the same way, with a snapshot of every provider's
 players that every plugin receives under the same revision rule. It is not gated. A host that predates it
@@ -3176,10 +3191,12 @@ keyed by `code`; localise from the code. `details` is a string-to-string map, at
 | `WIDGET_NOT_OWNED` | The widget's type is not provided by this plugin. |
 | `WIDGET_DATA_INVALID` | The widget data is not valid for its type. |
 | `WIDGET_TYPE_QUOTA_EXCEEDED` | The plugin's widget type quota is exhausted. |
+| `BROWSER_NOT_ALLOWED` | This plugin is not allowed to open web pages on this computer. |
 
 The list is append-only within a major. The three `ADB_*` codes answer only the `adb` host API, and
 `COMPANION_DEVICES_NOT_ALLOWED` only the `companion-devices` host API, and
-`DESKTOP_NOTIFICATIONS_NOT_ALLOWED` only the `desktop-notifications` host API, and the three `WIDGET_*` codes
+`DESKTOP_NOTIFICATIONS_NOT_ALLOWED` only the `desktop-notifications` host API, and `BROWSER_NOT_ALLOWED`
+only the `browser` host API, and the three `WIDGET_*` codes
 only `widgets`/`set-data`, and `WIDGET_TYPE_QUOTA_EXCEEDED` only `widget-types`/`register`; see
 [the WebSocket reference](https://docs.macro-deck.app/reference/websocket/#adb). A `reason` in `details` refines a deliberately generic
 code, for example `developer_mode_disabled`, `host_locked`, one of the `adb_` reasons of `ADB_FAILED`, or
@@ -3346,6 +3363,10 @@ built with; each package's README is its NuGet overview.
 | `MacroDeck.Signing` | `dotnet add package MacroDeck.Signing` | Ed25519 package signing and verification shared by the CLI, host and Platform. | [Security model](https://docs.macro-deck.app/policies/security/) |
 
 Only `-preview` versions are published before 3.0, so add `--prerelease` to `dotnet add package` too.
+
+The packages target `net10.0`, the oldest .NET major Macro Deck runs plugins on, so a .NET 10 plugin and
+a .NET 11 plugin use the same packages and updating them never requires retargeting a plugin. The
+`macrodeck-plugin` tool runs on .NET 10 or any later SDK.
 
 ### First use
 
@@ -3925,7 +3946,7 @@ A failed or timed-out invoke counts as the default: the entry is stored as the f
 | `host.cancel` | plugin → host | `reason` - best-effort cancellation of a `host.invoke` |
 | `host.state` | host → plugin | `api` (required), `data` - the list a plugin's synchronous members serve from |
 
-APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `notifications`, `action-interactions`, `ui`, `devices`, `variable-values`, `layouts`, `folder-views`, `widget-types`, `screensavers`, `adb`, `messaging`, `icon-packs`, `video-streams`, `colors`, `batteries`, `weather`, `locale`, `companion-devices`, `music-players`, `desktop-notifications`, and the push-only `event-bindings` and `http`. There is no `events` api; use `event.publish`. A plugin ignores a `host.state` api it does not know.
+APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `notifications`, `action-interactions`, `ui`, `devices`, `variable-values`, `layouts`, `folder-views`, `widget-types`, `screensavers`, `adb`, `messaging`, `icon-packs`, `video-streams`, `colors`, `batteries`, `weather`, `locale`, `companion-devices`, `music-players`, `desktop-notifications`, `browser`, and the push-only `event-bindings` and `http`. There is no `events` api; use `event.publish`. A plugin ignores a `host.state` api it does not know.
 
 `host.state` for `config` has no `data`: it means "your config changed, re-read it". Built from the schema:
 
@@ -3954,6 +3975,7 @@ APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `no
 | `locale` | `time-of-day-format` takes no arguments and answers `culture`, the culture name of the Macro Deck interface, and `hourCycle`, `h12` or `h23`: the user's time format setting, or the operating system's when it follows the system. A plugin maps a culture it cannot load or an hour cycle it does not know to its current culture and `h23`. `language` takes no arguments and answers `culture`, the culture name of the Macro Deck interface; a plugin maps a culture it cannot load to its current UI culture. The host also pushes a `host.state` for `locale` to every plugin, with `revision` and `culture`, on registration and whenever the user changes the language; a push at or below the last applied `revision` is stale. A host without the api, or without `language`, answers `CAPABILITY_UNSUPPORTED` and pushes nothing. See [Formatting a time of day](https://docs.macro-deck.app/features/localization/#formatting-a-time-of-day) and [Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language). |
 | `companion-devices` | Gated per plugin, runs off the session's dispatch loop, at most 4 calls in flight per plugin - see [`companion-devices`](#companion-devices). |
 | `desktop-notifications` | Gated per plugin by `host:desktop-notifications`, runs off the session's dispatch loop, at most 4 calls in flight per plugin - see [`desktop-notifications`](#desktop-notifications). |
+| `browser` | Gated per plugin by `host:browser` and answered only in answer to the user, runs off the session's dispatch loop, at most 4 calls in flight per plugin - see [`browser`](#browser). |
 | `music-players` | Not gated: every plugin reads every provider's players. `album-color` runs off the session's dispatch loop and shares the limit of 4 artwork lookups in flight per plugin - see [`music-players`](#music-players). |
 | `http` | Push-only `host.state`, no `host.invoke` operations. `data` carries `userAgent`, the User-Agent the user configured or the host's default, sent on registration and whenever the user changes it. See [Outgoing HTTP requests](https://docs.macro-deck.app/reference/plugin-hosting/#outgoing-http-requests). |
 
@@ -4474,6 +4496,52 @@ The `desktop-notifications` `host.state` push is per plugin and sent on registra
 `supported` is `true` when the plugin may show desktop notifications and the computer offers them. A host
 without this api never pushes it and answers every `desktop-notifications` invoke with
 `CAPABILITY_UNSUPPORTED`; the .NET SDK then reports `IsSupported` as `false` and does not call it.
+
+##### `browser`
+
+```json
+{"type":"host.invoke","id":"<uuid-v7>","deadlineMs":30000,
+ "payload":{"api":"browser","operation":"open","arguments":{"url":"https://example.com/issue/1"}}}
+```
+
+```json
+{"type":"host.result","id":"<uuid-v7>","correlationId":"<host-invoke-id>","payload":{"data":{"result":"Opened"}}}
+```
+
+Opens a web page in the default browser of the computer Macro Deck runs on. Shapes are in
+[`BrowserDtos.cs`](https://github.com/Macro-Deck-App/Macro-Deck/blob/main/protocol/src/MacroDeck.Plugin.Protocol/Callbacks/BrowserDtos.cs).
+The SDK side is [Opening web pages on the computer](https://docs.macro-deck.app/features/host-browser/). To open a page on the client
+that raised a UI event instead, use `ui`/`origin.open-url`.
+
+| Operation | Arguments | Result `data` |
+| --- | --- | --- |
+| `open` | `url` | `result`: `Opened`, `OutsideInteraction`, `HostLocked` or `Unsupported` |
+
+- **Access is per plugin.** An installed plugin needs `host:browser` in its manifest; a self-registered
+  session counts as declaring it. Without it a call is refused with `BROWSER_NOT_ALLOWED`.
+- **Only in answer to the user.** Each time one of the plugin's actions runs, as a flow step or on its own, and each time a
+  discrete user event (`press`, `long-press`, `double-press`, `tap`, `change`, `adjust`, `swipe`,
+  `drag-end`) reaches one of its UI sessions from a web client or a device, the plugin may open one page
+  within the next 10 seconds. Any other call answers `OutsideInteraction`, and a call while the computer is
+  locked `HostLocked`; neither is an error. The grant belongs to the plugin, not to a call path.
+- **Only web pages.** A `url` that is not an absolute `http` or `https` URL is `INVALID_PAYLOAD`, and uses no
+  grant.
+- **At most 4 calls in flight per plugin.** A fifth is refused at once with a retryable `RATE_LIMITED`.
+  Calls also count toward the per-plugin callback throttle, and one beyond it is a retryable
+  `RATE_LIMITED` too.
+
+A client treats a `result` it does not know as a refusal. The `browser` `host.state` push is per plugin and
+sent on registration, as `BrowserStateDto`:
+
+```json
+{"type":"host.state","id":"<uuid-v7>","payload":{"api":"browser","data":{"supported":true}}}
+```
+
+`supported` is `true` when the plugin may open pages and the computer can open them. A host without this
+api never pushes it and answers every `browser` invoke with `CAPABILITY_UNSUPPORTED`; the .NET SDK then
+reports `IsSupported` as `false` and answers `Unsupported` without calling it. Once the push arrived, the
+.NET SDK calls the host even when `supported` is `false`, so a plugin without `host:browser` learns
+`NotAllowed`.
 
 ##### `music-players`
 

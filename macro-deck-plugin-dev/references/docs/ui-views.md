@@ -825,6 +825,7 @@ A `config` surface names its entry point in `UiConfigSurfaceAttributes.EntryPoin
 | `FolderViewConfig` (`folder-view-config`) | `FolderId`, `FolderViewId`, `FolderViewConfiguration` | Your `IUiProvider` - see [Folder views](https://docs.macro-deck.app/ui/views/folder-views/) |
 | `ScreenSaverConfig` (`screensaver-config`) | `DeviceId`, `ScreenSaverId`, `ScreenSaverConfiguration` | Your `IUiProvider` - see [Screensavers](https://docs.macro-deck.app/ui/views/screensavers/#configuration) |
 | `WidgetConfig` (`widget-config`) | `WidgetId`, `WidgetType`, `WidgetData`, `WidgetWidth`, `WidgetHeight` | Your `IUiProvider` - see [Configuring a widget](https://docs.macro-deck.app/ui/views/widget-configuration/) |
+| `WidgetSetup` (`widget-setup`) | `WidgetType`, `WidgetData` | Your `IUiProvider` - see [Guided setup](https://docs.macro-deck.app/ui/views/widget-types/#guided-setup) |
 
 Out of process, `MacroDeck.Plugin.Hosting` routes `integration-config` and `action-config` to the flow or
 action first; if that target does not exist, serves no tree or declines, it falls through to your
@@ -2201,7 +2202,7 @@ Like the other provider-shaped capabilities, `ui` declares the single local id `
 | --- | --- |
 | `describe` | The surfaces this provider serves, the UI model version it speaks, and the [preview scenarios](https://docs.macro-deck.app/ui/views/developer-preview/) it declares. `previews` is optional: a plugin built against an SDK that predates it omits the key, and the host reads that as none. `pages` lists the [integration pages](https://docs.macro-deck.app/ui/views/page/) it declares, optional the same way. |
 | `session.open` | Open a session for one surface. The session id is host-issued; a provider never mints one. |
-| `session.open` (config) | A `config` surface names its entry point in its surface attributes - `integration-config` with the config flow session, `action-config` with the action id and the instance's stored parameters, `folder-view-config` with the folder and its view, or `widget-config` with the widget id, type and stored configuration. `MacroDeck.Plugin.Hosting` routes `integration-config` and `action-config` to `IUiConfigFlow`/`IUiConfigurableActionDefinition` before it consults `IUiProvider`. |
+| `session.open` (config) | A `config` surface names its entry point in its surface attributes - `integration-config` with the config flow session, `action-config` with the action id and the instance's stored parameters, `folder-view-config` with the folder and its view, `widget-config` with the widget id, type and stored configuration, or `widget-setup` with the type and its default data for a widget being added. `MacroDeck.Plugin.Hosting` routes `integration-config` and `action-config` to `IUiConfigFlow`/`IUiConfigurableActionDefinition` before it consults `IUiProvider`. |
 | `session.open` (developer preview) | A `developer-preview` surface names one registered scenario in its surface attributes. `MacroDeck.Plugin.Hosting` builds that scenario and never consults `IUiProvider`, so a production provider is unreachable from a preview. |
 | `session.snapshot` | Produce the current full tree. The tree does not return on the result - it arrives as a separate `host.invoke ui/snapshot`, so a first attach and a resync share one delivery path. A provider may also send `ui/snapshot` unasked to replace its whole tree, at any revision; later patches continue from that tree's revision. |
 | `session.event` | A client acted on a node. `clientId` says which one, and is meaningful only for a shared session. `MacroDeck.Plugin.Hosting` hands it to your session as the event's origin. A `pointer-move` still waiting to be sent is replaced by a newer one for the same node from the same client, and one the plugin could not take because it was busy or slow is dropped; see [Pointer streams and taps](https://docs.macro-deck.app/ui/components/modifier/#pointer-streams-and-taps). |
@@ -2389,6 +2390,9 @@ tree never mentions survives a save untouched, so a partial configuration drops 
 | `WidgetType` | Its type id. Check it before serving. |
 | `WidgetData` | Its stored configuration. |
 | `WidgetWidth`, `WidgetHeight` | Its size on the deck. That belongs to the deck: never part of `WidgetData`, never written back. |
+
+A widget being added can be set up before it exists, through the `widget-setup` entry point: see
+[Guided setup](https://docs.macro-deck.app/ui/views/widget-types/#guided-setup).
 
 ### Reaching an editor Macro Deck already has
 
@@ -3063,6 +3067,43 @@ later `widget` surface. No second contract is needed - one more surface on the s
 
 Without `HasConfiguration`, no `config` surface is ever opened for your type: editing one of its widgets
 shows the preview and the JSON view, and nothing else.
+
+### Guided setup
+
+```csharp
+new WidgetTypeDescriptor("meter", MyStrings.MeterName(), DefaultData: MeterDefaults, DataSchema: MeterSchema,
+    HasConfiguration: true)
+{
+    HasSetup = true,
+}
+```
+
+```csharp
+if (UiWidgetSurface.IsSetupFor(request.Surface, "your.plugin.id::meter"))
+{
+    var defaults = UiWidgetSurface.Data(request.Surface);
+    // Build a UiWidgetConfiguration whose Properties region asks for what the widget needs first.
+}
+```
+
+With `HasSetup`, Macro Deck asks the user to set a widget up right after they pick your type in the widget
+picker, before the widget exists. It opens a `config` surface with the `widget-setup` entry point against
+your `IUiProvider`, in a dialog with **Add** and **Skip**:
+
+- **What the surface carries**: `WidgetType` and `WidgetData`, which holds your `DefaultData`. There is no
+  `WidgetId`, `WidgetWidth` or `WidgetHeight`, because nothing has been placed yet.
+- **What you build**: a `UiWidgetConfiguration` whose `Properties` region holds the inputs, as on
+  [the configuration surface](https://docs.macro-deck.app/ui/views/widget-configuration/). The dialog draws only that region and the
+  `WidgetEditor` one. Each input writes the data key its own key names.
+- **Add** creates the widget with your `DefaultData` and the inputs' values written over it. **Skip**
+  creates it with `DefaultData` alone. Closing the dialog adds nothing. Either way the widget editor opens
+  next.
+- **It stays optional**: a widget that is pasted, imported, created by a tool or added by a Macro Deck
+  release older than this property never sees the setup, so the widget must work from `DefaultData` alone.
+- **It needs a `DataSchema`**, like `HasConfiguration`, but not `HasConfiguration` itself.
+- **Use no secret or password input** in a setup: it stores its value before the widget exists, and a
+  user who then closes the dialog leaves it behind.
+- **The cell may be taken meanwhile** by another client; the widget is then not added, as with any add.
 
 ### Running the user's actions
 
