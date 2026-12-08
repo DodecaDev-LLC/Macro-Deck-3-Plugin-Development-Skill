@@ -2212,7 +2212,8 @@ id you do not know as a failed outcome. See [Testing](https://docs.macro-deck.ap
 
 A plugin can read what the phones and tablets connected through the Macro Deck Companion app report about
 themselves (battery, orientation, brightness, network, model and more), send them commands such as
-**Vibrate** or **Set screen brightness**, and capture a screenshot of their deck or their whole screen.
+**Vibrate**, **Set screen brightness** or **Open URL**, and capture a screenshot of their deck or their
+whole screen. A browser showing the web client is such a device too, with fewer capabilities.
 Macro Deck owns the connections: your plugin never connects, pairs or removes a device, and never talks to
 the app directly.
 
@@ -2388,6 +2389,7 @@ report, is `null`; percentages are 0 to 100 and texts at most 64 characters.
 | `ScreenBrightnessPercent` | The screen brightness. |
 | `Model`, `Platform`, `AppVersion` | The device model, its operating system with version (for example `Android 14`), and the Companion app version. |
 | `FormFactor` | `phone`, `tablet` or `desktop` (`CompanionFormFactors`), as the device declared it when it signed in. |
+| `ClientType` | `app` for the Companion app, `browser` for the web client in a browser (`CompanionClientTypes`). See [Browsers](#browsers). |
 | `InFocus` | Whether Macro Deck is in front on the device. |
 | `NetworkType` | `wifi`, `cellular`, `ethernet`, `vpn` or `none` (`CompanionNetworkTypes`). |
 | `NetworkMetered`, `NetworkValidated` | Whether the network is metered, and whether it reaches the internet. |
@@ -2401,7 +2403,7 @@ report, is `null`; percentages are 0 to 100 and texts at most 64 characters.
 
 | `ICompanionDeviceApi` member | What it does |
 | --- | --- |
-| `SendAsync(id, command)` | Sends a command without waiting for the device to carry it out. `false` when the device is not connected or `Access` is not `Available`. |
+| `SendAsync(id, command)` | Sends a command without waiting for the device to carry it out. `false` when the device is not connected, `Access` is not `Available`, the device does not report the capability the command needs, or the command is [outside a user interaction](#commands-that-answer-the-user). |
 | `RequestAsync(id, command)` | Sends a command and waits for the device's answer, a `CompanionDeviceCommandResult`. |
 | `CaptureScreenshotAsync(id, mode)` | Captures the deck or the whole screen as a PNG, a `CompanionScreenshotResult`. |
 | `WaitForDeviceAsync(id)` | Waits for a device that has just connected to report, see [above](#devices-and-events). |
@@ -2416,9 +2418,45 @@ Commands are created with the static members of `CompanionDeviceCommand`:
 | `ScreenOn` | Turns the screen on and shows this Macro Deck. | `screenOn` |
 | `ScreenOff` | Turns the screen off. | `screenOff` |
 | `Focus` | Brings Macro Deck to the front on the device. | `focus` |
+| `OpenUrl(url)` | Opens an absolute `http` or `https` URL in the device's browser; anything else throws `ArgumentException`. | `openUrl`, and [a user interaction](#commands-that-answer-the-user) |
+| `SetClipboardText(text)` | Puts text on the device's clipboard, at most `MaximumClipboardTextLength` (10,000) characters; more throws `ArgumentException`. | `clipboard`, and [a user interaction](#commands-that-answer-the-user) |
+| `SetFlashlight(mode)` | Turns the flashlight on or off, or toggles it (`CompanionFlashlightMode`). | `flashlight` |
+| `StartScreensaver` | Starts the screensaver the user set up for the device. | `screensaver` |
+| `StopScreensaver` | Ends the screensaver and shows the deck again. | `screensaver` |
+
+The commands from `OpenUrl` onwards reach a device only when its `Capabilities` contain the name in the last
+column. Without it `SendAsync` answers `false` and `RequestAsync` fails with `NotSupported`, so a Companion
+app that predates a command is told apart from one that ran it. The older commands are sent as before.
 
 What each platform supports is in the user guide's
 [What Macro Deck can do with a device](https://docs.macro-deck.app/guide/companion-app/tips/#what-macro-deck-can-do-with-a-device).
+
+#### Commands that answer the user
+
+`OpenUrl` and `SetClipboardText` act on the device in front of a person, so a plugin may send them only in
+answer to the user, the same rule as for [opening a page on the computer](https://docs.macro-deck.app/features/host-browser/): within a few
+seconds after one of your actions started or after the user pressed or changed one of your UI elements. Each
+such interaction allows one of these commands per device, so an action can reach every device once. Outside
+of that `SendAsync` answers `false` and `RequestAsync` fails with `OutsideInteraction`. The other commands
+are not limited this way.
+
+#### Browsers
+
+A browser that shows the web client is a Companion device as well. It has the same id
+as its deck client, a `ClientType` of `browser`, and reports only what a browser can do:
+
+| Capability | In a browser |
+| --- | --- |
+| `openUrl` | Opens a new tab. A browser that blocks it shows the link for the user to open, which counts as done. |
+| `clipboard` | Reported only when the web client is open over HTTPS or on `localhost`, where browsers offer the clipboard. Some browsers still refuse a write that no click on the page preceded, which fails a request with `Failed`. |
+| `screensaver` | The web client's own screensaver. |
+
+It reports no battery, brightness, orientation or network values, so those are `null`.
+`InFocus` is `null` as well, because several tabs share one device. `Vibrate`, `SetBrightness` and
+`SetOrientation` do nothing there, and a screenshot fails with `NotSupported`: check `ClientType` before
+asking for them. A browser confirms commands like the app does. Only a visible tab runs a command: a tab in
+the background ignores a sent one and fails a request with `Unavailable`. Several tabs of one browser are
+one device.
 
 #### Send or request
 
@@ -2440,7 +2478,8 @@ Cancelling the token withdraws a command the device has not accepted yet and thr
 #### Capabilities and device prompts
 
 `Capabilities` and `RequestableCapabilities` hold the names in `CompanionDeviceCapabilities`: `screenOn`,
-`screenOff`, `focus`, `screenshotDeck`, `screenshotFull`, `networkName`, `cpu` and `memory`. A later Macro
+`screenOff`, `focus`, `screenshotDeck`, `screenshotFull`, `openUrl`, `clipboard`, `flashlight`,
+`screensaver`, `networkName`, `cpu` and `memory`. A later Macro
 Deck may report names that are not listed; treat an unknown name as one your plugin does not use.
 
 A capability in `RequestableCapabilities` is one the device can use once its user grants a permission on
@@ -2480,6 +2519,8 @@ if (shot.Png is { } png)
 | `ConsentDenied` | The device's user declined the permission the request needs. | Tell the user to allow it on the device. |
 | `Unavailable` | The device cannot do this right now, such as a deck screenshot while the deck is not on screen. | Retry later. |
 | `Failed` | The device tried and failed, or the host refused the call. | Treat as a failure. |
+| `NotSupported` | The device does not report the capability the command needs, such as an older Companion app or a browser. | Offer the command only for devices whose `Capabilities` list it. |
+| `OutsideInteraction` | An `OpenUrl` or `SetClipboardText` came outside a user interaction. | Send it from an action or a UI event, see [Commands that answer the user](#commands-that-answer-the-user). |
 | `NotAllowed` | This plugin may not use Companion devices. | See [Who decides](#who-decides). |
 
 Later versions may add values; treat an unknown one like `Failed`.
@@ -2549,7 +2590,8 @@ declaration non-fatally and creates no entries for your plugin.
 On a Macro Deck that predates this API, `Access` stays `Unsupported`, `Devices` stays empty, no event is
 raised, `SendAsync` and `WaitForDeviceAsync` answer `false`, and `RequestAsync` and
 `CaptureScreenshotAsync` fail with `NotConnected`. Nothing throws. A Macro Deck that has the API but predates
-`FormFactor` leaves it `null`. An `IIntegrationContext` you implemented
+`FormFactor` or `ClientType` leaves it `null`. One that predates the commands from `OpenUrl` onwards does not
+run them: `SendAsync` answers `false` and `RequestAsync` fails. An `IIntegrationContext` you implemented
 yourself against an older SDK, such as a test double, keeps compiling: `CompanionDevices` is a default
 interface member that returns `UnsupportedCompanionDeviceApi.Instance`, which behaves the same way. A
 plugin that uses Companion devices for an optional feature keeps working there with that feature off. Set
@@ -2578,6 +2620,8 @@ Assert.That(companion.Calls.Single().Command, Is.EqualTo(CompanionDeviceCommand.
 - **`OnRequest` and `OnScreenshot`** decide how requests and screenshots end. A request answers `Done`
   and a screenshot fails with `Unavailable` until you set them.
 - **`Calls`** records every send, request and screenshot in order, refused ones included.
+- **The fake checks neither capabilities nor user interactions.** Answer `NotSupported` or
+  `OutsideInteraction` from `OnRequest` to test how your plugin handles them.
 - **In a `PluginTestHarness`**, `harness.Context.CompanionDevices` is the plugin's fake, both through DI
   and through `context.CompanionDevices`. Its `Access` starts as `Unsupported`, like a host that has not
   reported yet; call `SetAccess(CompanionDeviceAccess.Available)` and `Connect` to script it.
@@ -2757,7 +2801,7 @@ optional properties, so code that creates a `DeckFolder` with only `Id` and `Lab
 
 A device provider brings hardware or a custom client into Macro Deck: a control surface, a macro pad, an
 ESP32 panel. You discover devices and register them; Macro Deck owns everything else about them -
-persistence, global ids, naming, startup profiles and the device settings the user sees.
+persistence, global ids, naming, startup profiles and the **Devices** page the user sees.
 
 ### Quick start
 
@@ -2797,7 +2841,7 @@ public sealed class MacroPadIntegration(IPadWatcher watcher) : IPluginIntegratio
 }
 ```
 
-Every connected pad now shows up in Macro Deck's device settings, where the user can name it and change
+Every connected pad now shows up on Macro Deck's **Devices** page, where the user can name it and change
 its startup profile. Unplugging it takes it offline; plugging it back in is the same device.
 
 Things to know:
@@ -2825,11 +2869,37 @@ Things to know:
 | --- | --- |
 | `Id` | Stable provider-local id. Non-empty, unique within your provider. |
 | `Name` | Proposed name. A name the user has set wins. |
-| `Model`, `Manufacturer` | Shown in device settings. |
+| `Model`, `Manufacturer` | Shown on the **Devices** page. |
 | `LayoutReference` | The layout the device uses - see [Capabilities and layouts](#capabilities-and-layouts). |
 | `Capabilities` | `DeviceCapabilities`: `KeyCount`, `DialCount`, `DisplayCount`, `SupportsImages`, `SupportsText`, plus an `Extra` map for hardware-specific facts. |
 | `Presence` | `Online` (default), `Offline` or `Unknown` at registration. |
 | `Metadata` | Provider-defined, opaque to the host. |
+| `Kind` | Optional `DeviceKind`: `Desktop`, `Tablet`, `Phone`, `Deck` (a Stream Deck, macro pad or pedal) or `Unknown`. Macro Deck picks a matching built-in icon and groups the device with its kind when sorting the **Devices** page. |
+| `Icon` | Optional `DeviceIcon`: your own picture of the device, shown on the **Devices** page. |
+
+Set `Kind` and `Icon` as properties, so a descriptor built the old way compiles and behaves as before:
+
+```csharp
+await devices.RegisterDeviceAsync(
+	Describe(pad) with
+	{
+		Kind = DeviceKind.Deck,
+		Icon = new DeviceIcon { ContentType = DeviceIcon.Png, Data = padPng }
+	},
+	cancellationToken);
+```
+
+- **The descriptor is the full truth.** Like `Model` and `Manufacturer`, `Kind` and `Icon` are replaced on every
+`RegisterDeviceAsync` and `UpdateDeviceAsync`. A descriptor without an icon removes the icon Macro Deck holds,
+and one without a `Kind` shows the device as `Unknown`, so keep setting both on every refresh.
+- **Icon limits.** `image/png`, `image/webp` or `image/jpeg`, at most `DeviceIcon.MaxBytes` (16 KiB). Check
+`DeviceIcon.IsValid`. An icon outside that is ignored with a log entry; the rest of the descriptor still
+applies and the device shows the icon of its `Kind`. SVG is not accepted.
+- **Many devices.** The devices in one `describe` or `devices` reply may carry icons up to
+128 KiB together; icons beyond that are left out of that reply. A single
+`RegisterDeviceAsync` or `UpdateDeviceAsync` carries its own icon, so register devices individually when you
+list many with different icons.
+- **Older hosts** ignore both properties and show the generic icon; older plugins set neither and keep that.
 
 The context is safe to keep until `ShutdownAsync` returns. The contract is transport- and vendor-agnostic;
 no host-internal service crosses the plugin boundary.
@@ -2859,7 +2929,7 @@ startup profile, so the first surface a rendering provider receives is a deck ra
 
 This happens once per device. Re-registering, a restart or a reconnect never creates another profile, and
 a device whose profile the user later changes, unassigns or deletes keeps that choice. A device the user
-deletes in device settings is new when it registers again. Devices registered before this behaviour
+deletes on the **Devices** page is new when it registers again. Devices registered before this behaviour
 existed get no starter profile. Nothing is needed from the provider for any of this.
 
 **A device without a usable profile shows the first one.** When a device has no profile assigned, or its
@@ -2872,7 +2942,7 @@ device get a surface without a profile.
 **Nothing you do deletes a device.** Unregistering takes it offline and stops offering it; the device stays
 so a reconnect is a reuse, not a new row. The same happens when your integration stops or your plugin's
 session drops, so you do not have to unregister everything on the way out. Deleting a device for good is
-the user's decision: in device settings, or by uninstalling your plugin with its stored data deleted, which
+the user's decision: on the **Devices** page, or by uninstalling your plugin with its stored data deleted, which
 removes every device it registered together with its profile assignment. An uninstall that keeps the data
 keeps the devices, so a reinstall that registers the same ids finds them again.
 
