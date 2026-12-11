@@ -344,6 +344,10 @@ new UiChoiceInput
 - **Typing filters the options by label**, and the value is still one of the options: typed text alone is
   never stored, and the field shows the picked option's label, not its value.
 - `UiDynamicChoiceInput` takes the same `Searchable`, and searches the options it resolved.
+- For a list too long to send whole, declare a handler for `UiConfigEvents.Filter` on the choice: the
+  desktop editor then sends the typed text with it, debounced by `FilterDebounceMilliseconds`, and you
+  answer with the matching options. `UiConfigEvents.Open` tells you the list was opened again with an empty
+  search. Older Macro Deck releases do not send the typed text and keep filtering the options they have.
 - On a choice that is also `Segmented`, `Cards` or `AllowsCustomValue`, `Searchable` has no effect. A
   choice that allows a custom value is already a field that filters as the user types.
 - A Macro Deck release from before `Searchable` ignores the property and draws the plain select.
@@ -2508,6 +2512,9 @@ appearance actions to reach them.
 - The font field lists the host's fonts from the `macrodeck.fonts` option source. The desktop editor
   resolves that source for your tree; it is the only host source it resolves for a provider's tree. The
   list includes fonts the user imported and can change while the host runs, so do not cache it.
+- The source answers with at most 2000 faces. A filter matches a font family by part of its name, or one
+  face by its exact id, so the editor searches the rest as the user types and still finds a saved face that
+  is not on the first page. Older Macro Deck releases list every face in one answer.
 - A choice whose options carry a `fontFaceId` entry in `Metadata` is drawn by the desktop editor as a
   searchable list that shows each option in that face, loaded once the row scrolls into view. It is a
   rendering hint only: the stored value is still the option's `Value`, and a client that does not know the
@@ -3202,7 +3209,7 @@ Color) accept a widget of your type and write the value to the stored data, unde
 | `backgroundColor` | `BackgroundColor` | `#rrggbb` or `#rrggbbaa`, or `transparent` |
 | `label` | `Label` | The text as entered |
 | `labelColor` | `LabelColor` | `#rrggbb` or `#rrggbbaa` |
-| `fontFaceId` | `Font` | A face id from the host's font catalogue (the `macrodeck.fonts` option source) |
+| `fontFaceId` | `Font` | A face id from the host's font catalogue (the `macrodeck.fonts` option source, which answers at most 2000 faces and is searched by filter, see [the font field](https://docs.macro-deck.app/ui/views/widget-configuration/)) |
 | `fontSize` | `Font` | Size as a whole-number percentage |
 | `textAlign` | `Font` | `left`, `center` or `right` |
 | `labelPosition` | `Font` | `top`, `center` or `bottom` |

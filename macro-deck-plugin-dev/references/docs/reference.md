@@ -2560,6 +2560,24 @@ shutdown requested  -> ShutdownAsync -> process exits
 - Capability invocations run concurrently. Protect mutable shared state as in any concurrently used ASP.NET
   Core service.
 
+#### A switched-off integration stops a managed plugin
+
+When the user switches a managed plugin's integration off, the supervisor shuts the plugin down the same
+way as at [shutdown](#what-to-expect-at-shutdown) and does not start it again, including at the next start
+of Macro Deck, until the integration is switched back on. Your process then starts fresh and
+`InitializeAsync` runs as on any connect.
+
+- An integration that was never configured and that the user never switched off keeps running, because
+  its config flow is served by the process. Deleting the last configuration counts as switching off.
+- While the integration is switched off, Macro Deck starts the plugin when the user opens its config flow
+  and stops it again when the flow is closed, is completed without switching the integration on, or has
+  seen no step for 15 minutes.
+- Macro Deck keeps the names of your actions, variables and events, your icon and your localization
+  catalog from the last run and shows them while the plugin is stopped.
+- A self-registering plugin, such as one under `macrodeck-plugin run`, is not supervised and is not stopped.
+
+Do not rely on running while switched off: keep nothing in the process that has to survive a stop.
+
 ### What to expect at shutdown
 
 1. Macro Deck requests graceful shutdown over the protocol.
@@ -3971,7 +3989,7 @@ APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `no
 | `ui` | Not charged to the per-plugin callback throttle, except `origin.report-failure`, `origin.show-modal`, `origin.open-url` and `origin.read-upload`, which are charged like any other callback. `snapshot`, `patch` and `fault` are bounded per session by `maxUiUpdatesPerSecond` / `maxUiUpdateBurst`; `report-parameter-values` is bounded by `maxUiTreeBytes` per call and relayed only for an action configuration session; `reload` ends its session, and one for a session that already ended is ignored; `register-resource`, `remove-resource` and `register-music-player-artwork` share `maxUiResourceRegistrationsPerSecond` / `maxUiResourceRegistrationBurst` instead of the callback throttle, and `register-music-player-artwork` pays `maxMusicPlayerArtworkRegistrationsPerSecond` / `maxMusicPlayerArtworkRegistrationBurst` on top; see [Rate budgets](#rate-budgets). |
 | `variables` | `refresh` without arguments makes the host read every declared variable of the plugin on its next poll; with `definitionIds` (at most `maxVariableRefreshDefinitionIds`) only those, declared variables and polled catalog resources a user bound alike. Requests that arrive while one is pending are merged. A host that predates it answers `CAPABILITY_UNSUPPORTED`, which the SDK treats as a no-op, and a host that predates `definitionIds` ignores them and reads every declared variable; an older host ignores catalog resource ids, which keep their refresh interval. `bind` (`bindings`: `localResourceId`, `name`, `type`, optional `decimalPlaces` and `migratedFrom`, at most `maxVariableBindingsPerCall`) records bindings from the plugin's own catalog resources to variables, owned by the calling plugin, all or nothing, and answers `outcomes`, one `bound` or `already-bound` per binding in request order; an invalid name, resource id or type answers `INVALID_PAYLOAD`, and a store that cannot be read or written `INTERNAL_ERROR`. `history.open` (`name`, `capacity`) opens a window on one of the plugin's own global variables and answers its `windowId`; a name that is not the plugin's own answers `INVALID_PAYLOAD`, and too many open windows `CAPABILITY_UNAVAILABLE`. `history.read` (`windowId`) answers the `values`, oldest first, and is not charged to the per-plugin callback throttle; `history.close` (`windowId`) closes it. A plugin's windows end with its connection. |
 | `variable-values` | Data-carrying push for the catalog half only; eager variables are always polled via `variables`/`get`. |
-| `event-bindings` | Push-only `host.state`, no `host.invoke` operations. `data` lists the triggers bound to this plugin's own events, each an `eventId` and `parameters` keyed by name (`value`, absent for a state operator, and `operator`). Sent on registration and whenever that list changes. A session that declares the host API feature `event-bindings.resolved-value` also gets `resolvedValue`, what a `{"$var":...}` in `value` currently resolves to (absent otherwise), and a push whenever only such a resolved value changed; every other session gets neither. The .NET SDK declares the feature. |
+| `event-bindings` | Push-only `host.state`, no `host.invoke` operations. `data` lists the triggers bound to this plugin's own events, each an `eventId` and `parameters` keyed by name (`value`, absent for a state operator, and `operator`). Sent on registration and whenever that list changes. A session that declares the host API feature `event-bindings.resolved-value` also gets `resolvedValue`, what a `{"$var":...}` in `value` currently resolves to (absent otherwise), and a push whenever only such a resolved value changed; every other session gets neither. A parameter whose `operator` is `contains` or `startsWith` reaches only a session that declares `event-bindings.text-operators`; every other session gets the binding without it. The .NET SDK declares both features. |
 | `adb` | Gated per plugin, runs off the session's dispatch loop, at most 4 calls in flight per plugin - see [`adb`](#adb). |
 | `icon-packs` | `get-icon-resource` and `sync-bundled` reach the calling plugin's own bundled icon packs only, `get-icon` any installed icon by id; `sync-bundled` only from a self-registered development session - see [`icon-packs`](#icon-packs). |
 | `devices` | `key-image` is not charged to the per-plugin callback throttle. It has its own per-plugin budget sized by the key image cells of the plugin's open sessions, a session that is still opening included: a burst of two full repaints, refilling one full repaint per second, and grown at once when another session opens. Beyond it is `RATE_LIMITED`. |
