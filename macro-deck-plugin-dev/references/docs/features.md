@@ -1166,7 +1166,7 @@ one the user removed from your configuration.
 You write no variable code for your devices. Macro Deck writes the seven variables of every device itself
 and files them under the plugin or integration that published it, so they are listed with your other
 variables and an Android phone's are listed under the ADB integration. What each one reads is described in
-[Battery variables](https://docs.macro-deck.app/guide/concepts/#battery-variables).
+[Battery variables](https://docs.macro-deck.app/guide/variables/#battery-variables).
 
 - **Do not create these names yourself.** Macro Deck never takes over a variable you created: if yours
   already has a device variable's name, that one variable is not written for the device. `IVariableApi.GetAllAsync` lists them among your variables;
@@ -1639,7 +1639,7 @@ belongs to the targeted state, like the icon itself.
 
 ### Choosing the icon's appearance
 
-An icon can have [appearances](https://docs.macro-deck.app/guide/concepts/#icon-appearances), such as a dark or a static version, and
+An icon can have [appearances](https://docs.macro-deck.app/guide/icons/#icon-appearances), such as a dark or a static version, and
 Macro Deck normally picks the one that fits the screen. A button or slider can be pinned to one of them
 instead. The user picks it under **Icon appearance** in the editor, and a flow sets it with the **Set Icon
 Appearance** action.
@@ -2123,7 +2123,7 @@ offers for calendars. You declare none of it:
 - The **Refresh Calendars** action, which reads every provider's accounts right away instead of waiting
   for the next update.
 
-The [user guide](https://docs.macro-deck.app/guide/concepts/#calendar-widget) describes them from the user's side. Do not
+The [user guide](https://docs.macro-deck.app/guide/calendars/#calendar-widget) describes them from the user's side. Do not
 build your own versions of these. If your service offers more, such as accepting an invitation, add
 [actions](https://docs.macro-deck.app/features/actions/) of your own.
 
@@ -3246,7 +3246,7 @@ if (appearance?.IconId is { } iconId)
 - **Cache by `IconId` and `IconVersion`.** Re-rendering an icon keeps its id; the version says the bytes
   changed.
 - **`IconId` names the image to draw.** When the user's icon has
-  [appearances](https://docs.macro-deck.app/guide/concepts/#icon-appearances), `IconId` is the GUID of the appearance Macro Deck chose
+  [appearances](https://docs.macro-deck.app/guide/icons/#icon-appearances), `IconId` is the GUID of the appearance Macro Deck chose
   for this device, which can differ from the icon id stored on the widget. If your layout declares
   `Visuals` with `AnimatedIcons` false, that is the icon's static appearance when it has one. Fetch it with
   `GetIconAsync` like any other id; it does not appear in icon listings.
@@ -3741,7 +3741,7 @@ offers for email. You declare none of it:
 - The **Refresh Email Inboxes** action, which reads every inbox right away instead of waiting for the next
   change.
 
-The [user guide](https://docs.macro-deck.app/guide/concepts/#email-inbox-widget) describes them from the user's side. Do not build your own versions
+The [user guide](https://docs.macro-deck.app/guide/email/#email-inbox-widget) describes them from the user's side. Do not build your own versions
 of these. If your service offers more, such as archiving a message, add [actions](https://docs.macro-deck.app/features/actions/) of
 your own.
 
@@ -6504,7 +6504,7 @@ the desktop app and administrator sessions see the list, also when the popup was
 
 Users get the same thing without code: the System integration has the action **Show Macro Deck
 notification** with title, message, severity, how to show it and a timeout, and it renders template
-variables like any other action parameter. See [Notifications](https://docs.macro-deck.app/guide/concepts/#notifications) in the user
+variables like any other action parameter. See [Notifications](https://docs.macro-deck.app/guide/notifications/) in the user
 guide.
 
 ### Over the plugin protocol

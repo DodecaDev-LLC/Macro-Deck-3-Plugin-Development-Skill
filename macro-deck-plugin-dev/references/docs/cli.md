@@ -30,15 +30,11 @@ installed.
 ### Installing
 
 ```bash
-dotnet tool install --global MacroDeck.Plugin.Cli --prerelease
+dotnet tool install --global MacroDeck.Plugin.Cli
 ```
 
-- `--prerelease` is required until a stable 3.0 build ships: only prerelease versions are published, and
-  `dotnet tool install` skips them unless asked.
-- It does not install the newest one today. SemVer orders `beta` before `preview`, so `--prerelease`
-  resolves to `3.0.0-preview.10` while the newest release is `3.0.0-beta.11`. Commands added since
-  `preview.10`, [`merge`](https://docs.macro-deck.app/cli/merge/) among them, need it by name:
-  `dotnet tool install --global MacroDeck.Plugin.Cli --version 3.0.0-beta.11`.
+- This installs the newest stable release. Add `--prerelease` to get the newest beta instead, and
+  update an installed tool with `dotnet tool update --global MacroDeck.Plugin.Cli`.
 - The tool needs the **ASP.NET Core shared framework**, not just the .NET runtime, because `run` and
   `test` start a real Kestrel loopback host (via
   [`MacroDeck.Plugin.Testing`](https://github.com/Macro-Deck-App/Macro-Deck/blob/main/sdk/src/MacroDeck.Plugin.Testing/README.md)).
@@ -378,7 +374,7 @@ jobs:
           dotnet-version: 10.0.x
 
       - name: Install the CLI
-        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 3.0.0-beta.11
+        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.2
 
       - name: Unit tests
         run: dotnet test
@@ -415,7 +411,7 @@ To publish one package for every platform, add a job that merges what the matrix
           dotnet-version: 10.0.x
 
       - name: Install the CLI
-        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 3.0.0-beta.11
+        run: dotnet tool install --global MacroDeck.Plugin.Cli --version 3.1.2
 
       - uses: actions/download-artifact@v4
         with:
@@ -440,9 +436,8 @@ To publish one package for every platform, add a job that merges what the matrix
   platform. It needs the ASP.NET Core shared framework, which the .NET SDK includes.
 - **`validate --level publication`** fails (exit 1) on missing Store metadata such as `repository`; drop
   the step until you are ready to publish. See [Publishing to the Store](https://docs.macro-deck.app/guides/publishing/).
-- **Pin the version.** `--prerelease` resolves to `3.0.0-preview.10`: SemVer orders `beta` before
-  `preview`, so the newest published release, `3.0.0-beta.11`, is not the one it picks - and
-  `preview.10` has no `merge`. Install with `--version` until a stable 3.0 CLI ships.
+- **Pin the version.** Install the CLI with `--version`, so a new CLI release never changes a build
+  without you noticing. Bump it on purpose when you update the SDK packages.
 - **Never put a signing key or certificate in CI.** A publishing workflow submits an unsigned artifact;
   the Creator Portal signs it.
 - **Tell a broken plugin from a broken runner:** exit 1 means the plugin is wrong, exit 3 means an input
@@ -542,7 +537,7 @@ The pack must pass these checks, or nothing is changed:
 - Every icon has a master image, and every icon name is unique (compared case-insensitively) and usable as
   an address: not blank, no surrounding whitespace, no `/`, no control characters, at most 128 characters
   (`icon-pack-names-invalid`, which lists every offending name).
-  [Appearances](https://docs.macro-deck.app/guide/concepts/#icon-appearances) are not icons of their own: they need no name, and the
+  [Appearances](https://docs.macro-deck.app/guide/icons/#icon-appearances) are not icons of their own: they need no name, and the
   plugin addresses an icon by its name whatever appearances it has. A trait `variant` marks a named style such
   as `outlined` and is never picked automatically; it is limited like every trait to a lowercase-first
   letters-and-digits token of at most 32 characters.

@@ -489,7 +489,7 @@ registration and lifecycle. Runtime behaviour - registration modes, lifecycle, r
 ### Run it
 
 ```bash
-dotnet tool install --global MacroDeck.Plugin.Cli --prerelease
+dotnet tool install --global MacroDeck.Plugin.Cli
 ```
 
 ```bash
@@ -552,10 +552,10 @@ flowchart LR
 ### 1. Install the CLI
 
 ```bash
-dotnet tool install --global MacroDeck.Plugin.Cli --prerelease
+dotnet tool install --global MacroDeck.Plugin.Cli
 ```
 
-`--prerelease` is required until a stable 3.0 build ships. See [Plugin CLI](https://docs.macro-deck.app/cli/).
+See [Plugin CLI](https://docs.macro-deck.app/cli/) for updating it and installing a beta.
 
 ### 2. Create a plugin
 
