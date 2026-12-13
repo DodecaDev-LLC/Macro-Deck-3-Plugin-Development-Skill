@@ -162,6 +162,32 @@ colours, and so does one whose engine can neither filter nor mask. The tint is d
 so changing it does not restart an animated picture, except on an engine that can only mask, where the mask is
 a second image with a play of its own. Tint is unrelated to the press feedback.
 
+### A second artwork
+
+```csharp
+Source = UiValue.From(() => state.Value.Artwork),
+SecondarySource = UiValue.From(() => state.Value.Muted ? mutedBadge : null),
+SecondaryZoom = 0.4,
+SecondaryOffsetX = 0.3,
+SecondaryOffsetY = -0.3,
+SecondaryPlacement = UiComponentArtworkPlacements.Front,
+```
+
+`SecondarySource` draws a second picture across the same box, in front of `Source` or behind it as
+`SecondaryPlacement` says, with its own `SecondaryFit`, `SecondaryZoom`, `SecondaryOffsetX`,
+`SecondaryOffsetY`, `SecondaryOpacity` and `SecondaryTint`. Each one means what its `Source` counterpart
+means, for the second picture alone. A badge in a corner, a status overlay or a frame behind an icon needs
+no extra child and no extra element.
+
+Some things stay with `Source` only, on purpose:
+
+- `Brightness`, `Saturation` and `Transition` apply to `Source` alone. The second artwork is drawn at its
+  own colours and brightness, and a new `SecondarySource` replaces the old one without a crossfade.
+- The second artwork has no framing rule of its own: a new `SecondarySource` and new secondary values apply
+  together as soon as they arrive.
+- A reader that predates the second artwork draws `Source` alone and ignores every `Secondary` property, so
+  never put the only meaningful picture there.
+
 ### Filling the tile
 
 ```csharp
@@ -192,12 +218,20 @@ tile.
 | `Brightness` (`brightness`) | `0..2` | `1` | Multiplies the artwork's luminance. |
 | `Saturation` (`saturation`) | `0..2` | `1` | Multiplies the artwork's saturation. |
 | `Tint` (`tint`) | `#rrggbb` | The artwork's own colours | Draws the artwork in this colour, keeping each pixel's transparency. |
+| `SecondarySource` (`secondarySource`) | resource | None | A second artwork drawn across the same box, in front of or behind `Source`. |
+| `SecondaryFit` (`secondaryFit`) | `contain`, `cover` | `contain` | How the second artwork fills the box. |
+| `SecondaryZoom` (`secondaryZoom`) | `0.1..4` | `1` | Scales the second artwork about its own centre. |
+| `SecondaryOffsetX` (`secondaryOffsetX`) | `-1..1` | `0` | Shifts the second artwork across, after `SecondaryZoom`. |
+| `SecondaryOffsetY` (`secondaryOffsetY`) | `-1..1` | `0` | Shifts the second artwork down, after `SecondaryZoom`. |
+| `SecondaryOpacity` (`secondaryOpacity`) | `0..1` | Fully opaque | How opaque the second artwork is drawn. |
+| `SecondaryTint` (`secondaryTint`) | `#rrggbb` | Its own colours | Draws the second artwork in this colour, keeping each pixel's transparency. |
+| `SecondaryPlacement` (`secondaryPlacement`) | `front`, `behind` | `front` | Whether the second artwork is drawn over `Source` or under it. An unknown value draws `front`. |
 | `BorderStyle` (`borderStyle`) | `static`, `heartbeat`, `breathing`, `blink`, `comet`, `ants`, `hue-shift`, `rgb` | No ring - no value spells "off" | How the ring is drawn. |
 | `BorderColor` (`borderColor`) | `#rrggbb` | The style's own colour | The ring's tint, ignored by `hue-shift` and `rgb`. |
 | `Corner` (`corner`) | `tile` | `0.12` of the button's own height | How round the button's own corners are. |
 
-Enum values live in `UiComponentImageFits`, `UiComponentImageTransitions`, `UiComponentBorderStyles` and
-`UiComponentButtonCorners`. For `background`'s default see [Colours and text](https://docs.macro-deck.app/ui/concepts/theming/).
+Enum values live in `UiComponentImageFits`, `UiComponentImageTransitions`, `UiComponentArtworkPlacements`,
+`UiComponentBorderStyles` and `UiComponentButtonCorners`. For `background`'s default see [Colours and text](https://docs.macro-deck.app/ui/concepts/theming/).
 
 ### Events
 
@@ -238,7 +272,9 @@ box among its children. On its parent's main axis a button follows the ordinary 
   [Slider](https://docs.macro-deck.app/ui/components/slider/).
 - **Press feedback is local and immediate:** tint the whole element white at `0.2` alpha, fade in over
   `20 ms`, out over `140 ms`, visible at least `60 ms`. Never wait for the producer before painting.
-- **Paint order:** `background`, artwork, children, press feedback, ring.
+- **Paint order:** `background`, the second artwork when it is `behind`, artwork, the second artwork when
+  it is `front`, children, press feedback, ring. The layer order is fixed by `secondaryPlacement`, never by
+  which artwork arrived or loaded first.
 - **Framing belongs to its artwork:** without a `transition`, a new `source` that arrives together with new
   `fit`, `zoom`, `offsetX`, `offsetY`, `opacity`, `brightness`, `saturation` or `tint` values keeps the outgoing
   artwork drawn with its own values until the incoming artwork can be drawn, then switches the artwork and its
@@ -2490,6 +2526,22 @@ sends neither `adjust` nor `change`.
 A reader that predates `interaction` ignores it and keeps the absolute behaviour, so the slider still
 works, only without the grab.
 
+### Fill from a point
+
+```csharp
+Origin = 0.5,
+```
+
+By default the fill runs from the track's start to the level. `Origin` moves where it starts: at `0.5` it
+grows from the middle toward the thumb, to the left or right on a horizontal slider and down or up on a
+vertical one, as a pan or balance control does. When the level equals the origin there is no fill. Between
+the ends, a short tick across the track marks the origin. Only the paint changes: the level, the step and
+every event are the same as without it.
+
+A reader that predates `origin` ignores it and fills from the start, without the tick. If the fallback is a
+range bar, give it the same span (`Start` the smaller and `End` the larger of origin and level) so a reader
+without `ui.slider` shows it too.
+
 ### Colour and fallback
 
 ```csharp
@@ -2508,6 +2560,7 @@ A reader without `ui.slider` draws the fallback, here the same level as a read-o
 | `LevelColor` (`levelColor`) | `#rrggbb` | The reader's own accent colour | The filled span's colour. |
 | `Direction` (`direction`) | `horizontal`, `vertical` | `horizontal` - unlike `ui.stack` | The axis the level travels along. |
 | `Interaction` (`interaction`) | `relative` | Absolute: the level jumps to the pointer | How a pointer maps to the level - see [Relative drag](#relative-drag). An unknown value reads as absent. |
+| `Origin` (`origin`) | `0..1` | `0`, the track's start | Where the filled span starts - see [Fill from a point](#fill-from-a-point). Clamped to `0..1`; `0` or less is the same as absent. |
 | `Thickness` (`thickness`) | length | Left to the reader | The drawn track's thickness on the cross axis. |
 
 `LevelColor` is a literal colour, not a theme role - see [Colours and text](https://docs.macro-deck.app/ui/concepts/theming/).
@@ -2568,7 +2621,13 @@ overlaps the space around it. See [Sizing](https://docs.macro-deck.app/ui/concep
   The press step and the ends are described under
   [Stepping a Slider](https://docs.macro-deck.app/features/devices/#stepping-a-slider). Keyboard and deck-input activation in the
   Macro Deck clients leaves a slider alone.
-- **Geometry is normative:** the track and thumb are implemented exactly; the fixtures in
+- **Origin:** the filled span runs from the smaller to the larger of `origin` and `level`, measured along the
+  drawn track, which is inset from each end of the box by `0.28 * thickness`. For an origin strictly between
+  `0` and `1` the reader draws a tick `0.2 * thickness` along the axis and `1.6 * thickness` across, with
+  round ends, in its secondary text colour, centred on the cross axis at
+  `inset + origin * (length - 2 * inset)` from the leading edge, above the fill and below the thumb. It
+  takes no input.
+- **Geometry is normative:** the track, the origin tick and the thumb are implemented exactly; the fixtures in
   `ui-model/fixtures/component-profile/` resolve both at two sizes.
 
 ### See also
