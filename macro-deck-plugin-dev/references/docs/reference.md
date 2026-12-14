@@ -967,18 +967,21 @@ A plugin implements the same SDK contracts as an in-process integration, but the
 | Client events while locked | Yes | Same | Refused with `HOST_LOCKED` for the `widget` and `dialog` sessions of plugins and of integrations served through the SDK alike, except `reveal`. |
 | Configuration entry lifecycle (`IConfigEntryLifecycle`) | Yes | Differs | Every member is a `config-entries` round trip; a plugin that cannot be reached gets the defaults, so the entry is stored unchanged and the integration initialized again. Retrying on a taken variable name works the same way. The variable api handed to `SynchronizeEntriesAsync` is the plugin's own remote one. See [Taking part in storing an entry](https://docs.macro-deck.app/features/setup-flows/#taking-part-in-storing-an-entry). |
 | Completing a flow without an entry (`ConfigFlowResult.CompleteWithoutEntry`) | Yes | Same | Carried as `withoutEntry` on the `flow.submit` result. See [Completing without an entry](https://docs.macro-deck.app/features/setup-flows/#completing-without-an-entry). |
+| Step actions (`ConfigFlowStep.Actions`, `IConfigFlow.RunActionAsync`) | Yes | Same | Carried as `actions` on the step and run through `flow.action`. See [Step actions](https://docs.macro-deck.app/features/setup-flows/#step-actions). |
 | Widget data (`IWidgetApi.GetWidgetDataAsync`) | Yes | Differs | Only widgets of the caller's own types; a plugin's read crosses as `widgets`/`get-data` and answers `null` on a Macro Deck that predates it. |
 | Writing widget data (`IWidgetApi.SetWidgetDataAsync`) | Yes | Differs | Only widgets of the caller's own types; a plugin's write crosses as `widgets`/`set-data`, is rate-limited, and answers `Unsupported` on a Macro Deck that predates it. An in-process integration is not rate-limited. |
 | Owned widget list (`IWidgetApi.GetOwnedWidgetsAsync`) | Yes | Differs | Only widgets of the caller's own types. A plugin's read crosses as `widgets`/`list-owned`, stops at `maxOwnedWidgetListBytes` and says so in `IsTruncated`, and answers `null` on a Macro Deck that predates it. In process the list is never truncated. A plugin's `GetWidgets` and `Exists` can leave out other providers' widgets on a deck too large for one message; in process they never do. |
 | Widget placement (`WidgetDataSnapshot.Placement`, `IWidgetApi.WidgetsChanged`) | Yes | Differs | Placement arrives with the widget data, `null` on a Macro Deck that predates it. In process `WidgetsChanged` follows the host's own change notifications; a plugin's is raised for each `widgets` `host.state` push, which an older host does not send for a changed folder grid. |
 | Variable history (`IVariableApi.OpenHistoryAsync`) | Yes | Differs | Only the caller's own global variables. In process a window is raised on every sample; a plugin's window crosses as `variables`/`history.*` and reads the samples once per second, and ends with the connection. A Macro Deck that predates it reports the history as unsupported. |
 | Variable refresh requests | Yes | Differs | `RequestRefreshAsync` and `RequestDefinitionRefreshAsync` cross as `variables`/`refresh`, the latter with `definitionIds`, which can name declared variables and bound catalog resources alike; requests are merged while one is on its way (a request for every declared variable covers requests for declared ones, and named catalog resource ids are sent next to it), and a Macro Deck that predates them makes them a no-op, or reads every variable for a definition refresh. `NotifyDeclarationsChangedAsync` is a `state.update` for `variables`. |
+| Suggested variable values (`VariableDefinition.ValueOptions`, `HasDynamicValueOptions`) | Yes | Differs | `ValueOptions` travel with the definition. A plugin answers `GetValueOptionsAsync` through `variables`/`options`; when it cannot be reached or fails, the user gets no suggestions and can still type a value. `ValueOptionsSourceId` names a source the host answers, such as the application ids in `HostOptionsSources`, and travels with the definition the same way. |
 | Recording variable bindings (`IVariableApi.BindAsync`) | Yes | Differs | A plugin's bindings cross as `variables`/`bind`, at most 512 per call; an invalid request is an `ArgumentException` either way. A Macro Deck that predates it reports `NotSupportedException`. |
 | Integration storage (`IIntegrationStorage`) | Yes | Differs | Same keys, copies and read outcomes. A built-in integration's documents are under the host's data directory and travel with the Integrations part of a backup; a plugin's are under `integration-data/<plugin id>/` in its own data directory, are never crossed over the protocol, and a plugin without a data directory reads every key as missing and cannot write. See [Integration storage](https://docs.macro-deck.app/features/integration-storage/). |
 | Music players of every provider (`IIntegrationContext.MusicPlayers`) | Yes | Differs | A plugin reads `Instances` from the last `music-players` push, so it is empty until the host has pushed once; `GetAlbumColorAsync` crosses as `music-players`/`album-color`, shares the limit of four artwork lookups in flight, and answers `null` when the host refuses or predates it. A built-in integration reads the live list. See [Reading every provider's players](https://docs.macro-deck.app/features/music-players/#reading-every-providers-players). |
 | Time format (`IIntegrationContext.Locale`) | Yes | Differs | A plugin's call crosses as `locale`/`time-of-day-format`; a Macro Deck that predates it answers the plugin's current culture with a 24-hour clock. See [Formatting a time of day](https://docs.macro-deck.app/features/localization/#formatting-a-time-of-day). |
 | Language (`ILocaleApi.GetLanguageAsync`, `ILocaleApi.LanguageChanged`) | Yes | Differs | A plugin's read crosses as `locale`/`language` and its event follows the `locale` `host.state` push; a Macro Deck that predates them answers the plugin's current UI culture and never raises the event. In process the event follows the host's own settings change. See [Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language). |
 | User-Agent (`IIntegrationContext.Http`, `IConfigFlowContext.Http`) | Yes | Differs | A plugin reads the last `http` push, so it reports the SDK default until the host has pushed once, or always on a Macro Deck that predates the push. See [Outgoing HTTP requests](https://docs.macro-deck.app/reference/plugin-hosting/#outgoing-http-requests). |
+| Keyboard layout (`IIntegrationContext.KeyboardLayout`) | Yes | Differs | A plugin reads the last `keyboard-layout` push, so it knows no layout until the host has pushed once, or always on a Macro Deck that predates the push. A built-in integration reads the live layout. See [The active layout on Linux](https://docs.macro-deck.app/features/events/#the-active-layout-on-linux). |
 | Call budgets (`IIntegrationContext.RateLimits`) | Yes | Differs | A plugin reads the budgets of its current session from the session response, all `null` on a Macro Deck that does not advertise them and before the first session opens. A built-in integration is not held to them but reports the same values. See [Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck). |
 | Macro Deck UI | Yes | Same | One provider contract: sessions, patch relay, limits and invalidation behave identically, `maxUiResourceBytes` bounds a real transfer, and payloads are relayed byte for byte. |
 
@@ -2650,6 +2653,15 @@ Out of process the value comes from the host's `http` `host.state` push, so it i
 `MacroDeck/` and the SDK version, until the first push arrives, and always on a Macro Deck that predates the
 push. In process it is the live setting. `IHostHttp` is also registered for dependency injection.
 
+#### The keyboard layout
+
+`context.KeyboardLayout` answers the keysyms of the Linux keyboard layout Macro Deck reads, so a keyboard hook
+names letters by their label, see [The active layout on Linux](https://docs.macro-deck.app/features/events/#the-active-layout-on-linux). Out of
+process it comes from the revisioned `keyboard-layout` `host.state` push, sent on registration and on every layout
+switch, so it knows no layout until the first push arrives, and never on a Macro Deck that predates the push. It is
+the layout of the computer Macro Deck runs on, not of the one the plugin runs on. `IKeyboardLayoutApi` is also
+registered for dependency injection.
+
 #### Pacing calls to Macro Deck
 
 Macro Deck refuses calls past a per-plugin budget with `RATE_LIMITED`, which the SDK surfaces as the
@@ -2973,7 +2985,9 @@ are listed in the descriptor's `capabilityKinds`:
   [WebSocket reference](https://docs.macro-deck.app/reference/websocket/#config-entries). Its `prepare` later gained the optional
   `rejectedVariableNames` argument and `retryOnConflict` result field, and a `config-flow` `Complete` result
   the optional `withoutEntry` flag, all within capability version `1`: a peer that predates them leaves them
-  out and the other side behaves as before.
+  out and the other side behaves as before. A `config-flow` step later gained the optional `actions` and the
+  kind the `flow.action` operation, also within capability version `1`: an older host ignores `actions`, and
+  only a step that declared actions is ever sent `flow.action`.
 - `battery-provider` was added as a new kind at capability version `1`, additively in major `3`, together
   with the `batteries` host API. Its only operation is `describe`; devices travel the other way - see
   [`batteries`](https://docs.macro-deck.app/reference/websocket/#batteries) and [Batteries](https://docs.macro-deck.app/features/batteries/).
@@ -3078,6 +3092,12 @@ next to `ownerWidgetId`, additively in major `3`, behind `IUserVariableApi.Apply
 older plugin never sends them. `create` can answer the new statuses `UnknownScript` and `UnknownAutomation`.
 See [Scopes](https://docs.macro-deck.app/features/variables/#scopes).
 
+`variables` later gained `options`, additively in major `3`, behind
+`IVariableProvider.GetValueOptionsAsync`, and a definition gained the optional `valueOptions`,
+`valueOptionsSourceId` and `hasDynamicValueOptions`. The host invokes `options` only for a definition that
+declared `hasDynamicValueOptions`, so an older plugin is never asked. A host that predates them ignores the
+new fields and offers no suggestions. See [Suggested values](https://docs.macro-deck.app/features/variables/#suggested-values).
+
 `user-variables` later gained `read`, additively in major `3`, behind `IUserVariableApi.ReadInContextAsync`.
 It reads a variable the way `{{ vars.<name> }}` resolves it for a flow in the given context: script local,
 then automation local, then widget local, then global; integration and widget variables by name; script
@@ -3124,7 +3144,10 @@ plugin's current culture with a 24-hour clock; a host that predates `http` pushe
 its default User-Agent. Integration storage is not a host API: the SDK keeps it in the plugin's own data
 directory. `locale` later gained `language` and a revisioned `locale` `host.state` push of the language the
 same way; a host that predates them answers `CAPABILITY_UNSUPPORTED`, which the SDK turns into the plugin's
-current UI culture, and pushes nothing.
+current UI culture, and pushes nothing. The push-only `keyboard-layout` host API was added the same way: a
+revisioned `host.state` of the keysyms of the active Linux layout by evdev code, empty when the host knows no
+layout now, sent only by a host that can read one. A host that predates it pushes nothing, so the SDK knows no
+layout.
 
 The `deck` snapshot carries `folders`, `profiles`, `clients` and `revision`. Each entry in `folders` has
 `id` and `label`, plus `profileId`, `parentId` (absent for a top-level folder) and `order`, its sort key among
@@ -3554,7 +3577,7 @@ plugins use the same contracts through `MacroDeck.Plugin.Hosting`.
 | Configuration flows | `MacroDeck.Sdk.ConfigFlow` |
 | Variables | `MacroDeck.Sdk.Variables` |
 | Events | `MacroDeck.Sdk.Events` |
-| Keyboard keys | `MacroDeck.Sdk.Input` - `KeyCode`, `KeyNames` and `NativeKeys` translate native key codes from a keyboard hook into the key and modifier names of a `KeyboardCombo`, see [Keyboard combos](https://docs.macro-deck.app/features/events/#from-a-native-keyboard-hook) |
+| Keyboard keys | `MacroDeck.Sdk.Input` - `KeyCode`, `KeyNames` and `NativeKeys` translate native key codes from a keyboard hook into the key and modifier names of a `KeyboardCombo`, see [Keyboard combos](https://docs.macro-deck.app/features/events/#from-a-native-keyboard-hook); `XkbNames` writes a combo as a GlobalShortcuts portal trigger, see [Suppressing a hotkey on Wayland](https://docs.macro-deck.app/features/events/#suppressing-a-hotkey-on-wayland) |
 | Profiles and deck navigation | `MacroDeck.Sdk.Profiles`, `MacroDeck.Sdk.Decks` |
 | Widgets | `MacroDeck.Sdk.Widgets` - states addressed by stable id; `WidgetStateSelector` is deprecated, see [migrations](https://docs.macro-deck.app/policies/migrations/) |
 | Music and weather providers | `MacroDeck.Sdk.MusicPlayer`, `MacroDeck.Sdk.Weather` |
@@ -3910,8 +3933,9 @@ The only kind that is **item-shaped and provider-shaped at once**. The eager hal
 | `discover` | `parentId`, `search`, `continuationToken`, `pageSize` | `items`, `continuationToken` | One page of browsable catalog resources (`pageSize` ≤ 200). |
 | `resolve` | `id` | `definition` (nullable) | Resolves any catalog id, including one never returned by `discover`; `null` means invalid, not unavailable. |
 | `subscribe` | `ids` (array) | `values` (array) | Replaces the catalog working set wholesale (empty is "watch nothing", ≤ 1024 ids) and returns current values. |
+| `options` | `filter` (nullable) | `options`, `allowsCustomValue`, `cacheSeconds` | Suggested values for one variable while a user types a condition or Switch case value; only invoked for a definition that declared `hasDynamicValueOptions`. Added within the `variables` capability without a version bump. |
 
-`get` and `set` address the variable through the invoke's own `localId`; `describe` and the catalog operations ignore it. A definition's `materialization` (`eager` or `on-demand`) is validated against the operation it arrived on. See [Variables](https://docs.macro-deck.app/features/variables/).
+`get`, `set` and `options` address the variable through the invoke's own `localId`; `describe` and the catalog operations ignore it. A definition's `materialization` (`eager` or `on-demand`) is validated against the operation it arrived on. See [Variables](https://docs.macro-deck.app/features/variables/).
 
 ##### `calendar`
 
@@ -3962,6 +3986,8 @@ Provider-shaped: one capability at the local id `provider`. The host invokes it 
 `rejectedVariableNames` and `retryOnConflict` are optional and left out when unused: a host that predates them never retries, and a plugin that predates them never asks to. `synchronize` is the same operation for both `SynchronizeEntriesAsync` overloads; `MacroDeck.Plugin.Hosting` calls the one that takes the plugin's own variable api.
 
 A `Complete` result of the `config-flow` operation `flow.submit` may carry `withoutEntry: true` for `ConfigFlowResult.CompleteWithoutEntry()`: the host closes the flow and stores nothing. A host that predates the field reads a plain `Complete` without a title and stores an entry from the collected values.
+
+A `config-flow` step may carry `actions`, each an `id` and a `label`. A click on one invokes `flow.action` with the arguments of `flow.submit` plus `actionId`, and the result has the shape of a `flow.submit` result. A host that predates the field ignores it and shows no buttons. See [Step actions](https://docs.macro-deck.app/features/setup-flows/#step-actions).
 
 A failed or timed-out invoke counts as the default: the entry is stored as the flow completed it, the entry reads `Ready` and usable, and the integration is re-initialized. See [Taking part in storing an entry](https://docs.macro-deck.app/features/setup-flows/#taking-part-in-storing-an-entry) and `MacroDeck.Plugin.Protocol.Capabilities.ConfigEntries`.
 

@@ -517,9 +517,13 @@ ActionParameter.Autocomplete("variable",
 | `HostOptionsSources.UserVariables` | the user's own variables, a typed name allowed | the canonical name |
 | `HostOptionsSources.Devices` | the devices paired with Macro Deck | the device id |
 | `HostOptionsSources.AndroidDevices` | the connected Android devices, after an empty "default device" option | the serial |
+| `HostOptionsSources.ApplicationNames` | running, recently focused and folder-rule applications, a typed name allowed | the process name |
+| `HostOptionsSources.ApplicationPaths` | the same applications, a typed path allowed | the full program path |
+| `HostOptionsSources.ApplicationBundleIds` | the same applications (running ones on macOS only), a typed id allowed | the bundle id |
 
-The ids are the strings Macro Deck has always answered, so a parameter declared with them works on every
-Macro Deck version; a version that does not know an id offers no options for it. Widget pickers use
+The first four ids are the strings Macro Deck has always answered, so a parameter declared with them works on
+every Macro Deck version. The application ids are newer: a version that does not know an id offers no options
+for it. Widget pickers use
 `WidgetOptionsSources` the same way.
 
 ### Configuring with a UI tree
@@ -1988,8 +1992,8 @@ A `state.update` for the actions kind only brings the next read forward. Test it
 An integration exposes calendars by implementing `ICalendarProvider`. It lists the accounts it can read,
 and for each account returns its calendars, the events in a time range and the full details of one event.
 Macro Deck merges the accounts of every provider, so the user's widgets, triggers and the **Join Meeting**
-action work with your service next to the built-in Google Calendar and Outlook Calendar providers without any
-further code.
+action work with your service next to the built-in Google Calendar, Outlook Calendar and Home Assistant
+providers without any further code.
 
 Connecting an account is not part of this contract. Signing in, storing tokens and asking the user to
 sign in again belong to your [setup flow](https://docs.macro-deck.app/features/setup-flows/) and your
@@ -4091,7 +4095,7 @@ table of its own:
 ```csharp
 using MacroDeck.Sdk.Input;
 
-KeyCode key = NativeKeys.FromWindows(virtualKey, scanCode, isExtended); // or FromMacOs(code), FromLinux(code)
+KeyCode key = NativeKeys.FromWindows(virtualKey, scanCode, isExtended); // or FromMacOs(code), FromLinux(code, keysym)
 
 if (KeyNames.TryGetModifier(key, out var modifier))
 {
@@ -4120,10 +4124,32 @@ as different modifiers, so a trigger bound as `Ctrl` does not fire for `RightCtr
 | --- | --- | --- |
 | Windows | `NativeKeys.FromWindows(virtualKey, scanCode, isExtended)` | Pass the extended flag: it tells `NumpadEnter` from `Enter` and a navigation key from the numpad key that reports the same virtual key while NumLock is off. The scan code (without the extended prefix) names a punctuation key's position exactly. The overload without it reads the foreground window's layout instead. |
 | macOS | `NativeKeys.FromMacOs(keyCode)` | Letters are resolved through the active input source, so key code 6 is `Y` on German. A letter position whose key types no Latin letter (Cyrillic) keeps its US letter. Key code 10 is `IntlBackslash` and 50 is `Backquote`, as Safari and the combo editor report them; on ISO Apple keyboards those two are swapped relative to the key's position. Function keys above `F20`, the Fn key and media keys have no key code and return `None`. |
-| Linux | `NativeKeys.FromLinux(evdevCode)` | An evdev code is a position, so letters follow US positions on every layout: the Z-labeled key of a German layout is `Y`. |
+| Linux | `NativeKeys.FromLinux(evdevCode, keysym)` | An evdev code is a position, so pass the keysym the active layout puts on the key to name letters by their label: evdev code 21 with keysym `z` is `Z` on German. A keysym that is no Latin letter (Cyrillic, Dvorak punctuation, `0`) keeps the US position. `FromLinux(evdevCode)` without a keysym names every letter by its US position. See [The active layout on Linux](#the-active-layout-on-linux). |
 
 `FromMacOs` reads the input source with the Text Input Sources API, which Apple documents for the main thread. It
 has been exercised from a thread-pool thread, not from an event tap callback.
+
+##### The active layout on Linux
+
+The SDK does not read the Linux keyboard layout itself, so `FromLinux` takes the keysym from you. Take it from
+level 0 of the active layout, never from a state that tracks Shift or AltGr: on French AZERTY, AltGr on the key
+labeled A types no letter, so the key would fall back to its US position `Q`. The XKB keycode of a key is its evdev
+code plus 8.
+
+Macro Deck reads the layout of the computer it runs on and hands it to your integration as
+`context.KeyboardLayout` (`IKeyboardLayoutApi`, also registered for dependency injection):
+
+```csharp
+uint keysym = context.KeyboardLayout.TryGetLinuxKeysym(evdevCode, out var active) ? active : 0;
+KeyCode key = NativeKeys.FromLinux(evdevCode, keysym);
+```
+
+It knows a layout only on Linux with an X server. On X11 it is exact and follows every layout switch. On a Wayland
+session it is what XWayland exposes, which the compositor may update late or only while an X11 window has focus.
+`TryGetLinuxKeysym` answers `false` when Macro Deck knows no layout: not Linux, no X server, a Macro Deck that does
+not report one, or before it has. Then use a keysym from your own keymap, for example with libxkbcommon
+(`xkb_state_key_get_layout` and `xkb_keymap_key_get_syms_by_level` at level 0), or `0` for the US position. A plugin
+connected to Macro Deck on another computer gets that computer's layout.
 
 To send a key the other way, from a `KeyCode` to the native code a synthetic key event needs, the letter,
 digit and punctuation keys of the main block have their US position on each platform:
@@ -4147,6 +4173,49 @@ keys), which a hook sends by their virtual key or key code instead.
 
 `GetBindings()` returns values exactly as the editor stored them, so a hook that swallows bound combos has
 to accept the older spellings too, not only the names in the table.
+
+#### Suppressing a hotkey on Wayland
+
+A Wayland compositor gives no client a global keyboard hook that can swallow a key. A plugin that has to keep
+a combo from reaching other apps registers it with the `org.freedesktop.portal.GlobalShortcuts` portal
+instead, whose `preferred_trigger` takes the
+[shortcuts specification](https://specifications.freedesktop.org/shortcuts-spec/latest/)'s format:
+xkbcommon keysym names after the modifier tokens `CTRL`, `ALT`, `SHIFT` and `LOGO`, joined by `+`.
+`XkbNames` writes that format:
+
+```csharp
+using MacroDeck.Sdk.Input;
+
+XkbNames.TryGetTrigger(KeyModifier.Control | KeyModifier.Shift, KeyCode.F3, out var trigger); // "CTRL+SHIFT+F3"
+XkbNames.TryGetTrigger(KeyModifier.Meta, KeyCode.Z, out trigger);                             // "LOGO+z"
+XkbNames.TryGetKeysymName(KeyCode.MediaPlayPause, out var name);                              // "XF86AudioPlay"
+
+// The keysym the active layout puts on the key, for example from xkb_keymap_key_get_syms_by_level at level 0
+XkbNames.TryGetKeysymTrigger(KeyModifier.Control, keysym, out trigger);                       // "CTRL+odiaeresis"
+```
+
+| Method | Answers |
+| --- | --- |
+| `XkbNames.TryGetKeysymName(key, out name)` | The keysym the key carries without modifiers on a US keyboard, as xkeyboard-config's evdev keymap defines it |
+| `XkbNames.TryGetTrigger(modifiers, key, out trigger)` | The modifier tokens and that name, for example `CTRL+SHIFT+F3` |
+| `XkbNames.TryGetName(keysym, out name)` | The name `xkb_keysym_get_name` gives a keysym value: `odiaeresis` for `0xF6`, `U0436` for a Unicode keysym without a name |
+| `XkbNames.TryGetKeysymTrigger(modifiers, keysym, out trigger)` | The modifier tokens and the name of that keysym value |
+
+- The desktop resolves the name against the active layout. Letters, function, navigation and media keys
+  bind the right key from the `KeyCode` alone. A digit or punctuation key names a position: on a German
+  layout `semicolon` binds the key that types `;` (Shift+comma), not the `ö` key at the US `;` position.
+  For those keys, read the keysym the layout gives the key without modifiers and pass it to
+  `TryGetKeysymTrigger`.
+- The names are the base level, so the numpad keys are `KP_Home`, `KP_Insert` and the like, the keys
+  without NumLock. `F13` to `F18` and `F20` to `F23` carry `XF86Tools`, `XF86Launch5` and their neighbours
+  there, which is what the methods return.
+- A right-hand modifier uses the same token as the left one, and `NUM` is never written. Where the layout
+  makes Right Alt AltGr (`ISO_Level3_Shift`, most European layouts), it is no Alt key, so a combo recorded
+  with `RightAlt` binds Left Alt there.
+- A keysym that has no name (`NoSymbol`, `VoidSymbol`, a vendor keysym) or a key without a `KeyCode`
+  returns `false`. The methods never throw and can be called from any thread.
+- The portal treats the trigger as a preference: the desktop may ask the user or choose another one, so
+  read the trigger it reports back.
 
 ### Reading what is bound
 
@@ -6126,6 +6195,55 @@ command throws, the action reports a failed result and the rest of the flow keep
 [`manifest.json`](https://docs.macro-deck.app/reference/manifest/). The item and device actions use it to build the qualified
 instance id when they ask the triggering client to pick a track, playlist or device at run time.
 
+#### Starting a closed player
+
+A player whose app the provider can start, such as a desktop app it knows by its id, implements
+`ILaunchableMusicPlayer` and opts into the **Start and play** action:
+
+```csharp
+internal sealed class DesktopPlayer(DesktopApp app) : ILaunchableMusicPlayer
+{
+	public async Task LaunchAsync(CancellationToken cancellationToken = default)
+	{
+		if (!app.IsRunning)
+		{
+			await app.StartAndWaitUntilReadyAsync(cancellationToken);
+		}
+	}
+
+	// GetStateAsync, PlayAsync and the other IMusicPlayer members as usual.
+}
+
+// Build the list once: presses join a running start through state kept on the action.
+Actions =
+[
+	.. MusicPlayerActions.Common(ResolvePlayer, GetInstances),
+	MusicPlayerActions.LaunchAndPlay(ResolvePlayer, GetInstances)
+];
+```
+
+- **`LaunchAsync`** starts the app if it is closed and returns once the player accepts commands, at once
+  when it already does. Throw when the app could not start or did not get ready; the action then fails and
+  sends no Play.
+- **Start and play** (`launch-and-play`) calls `LaunchAsync`, then `PlayAsync`, never a toggle. A player
+  that is not an `ILaunchableMusicPlayer` only gets Play. Presses for the same instance while a start is
+  running wait for it and report its result instead of starting or playing again.
+- **Keep the closed instance.** A player the user picked that your resolver does not return fails the
+  action; it does not fall back to another player. So list a closed instance you can start in
+  `GetInstances` and keep returning a player for it from `GetPlayer`.
+- **Start only from `LaunchAsync`.** Play, Toggle Play/Pause and the widget's buttons call `PlayAsync` and
+  `TogglePlayPauseAsync` without any check, so never start an app from there.
+- **It is a Programs action.** The action declares `ActionRiskCategory.Programs`, like the built-in
+  Launch application action, so the user sees why Macro Deck asks before an
+  [AI client](https://docs.macro-deck.app/reference/mcp/) runs it. A plugin's actions are asked about anyway; the user's per-provider
+  setting applies to Play and Start and play alike.
+- **Time budget.** Out of process, an action has the 30-second capability invoke window for the start
+  and the Play together; Start and play gives up on its own after 30 seconds too.
+- **The name needs a current Macro Deck.** The action's name and description come from the SDK's own
+  strings, which Macro Deck resolves. A Macro Deck release from before this action shows raw keys there,
+  so set `compatibility.macroDeck` in [`manifest.json`](https://docs.macro-deck.app/reference/manifest/) to at least the SDK version
+  you build against. Its error messages are resolved in your plugin, in your default language.
+
 ### Browsing and playing the library
 
 ```csharp
@@ -6357,7 +6475,8 @@ player answers `Unavailable`. See [Writable variables](https://docs.macro-deck.a
 ### Edge cases
 
 - **An instance disappears.** Drop it from `GetInstances` and return `null` from `GetPlayer`. Widgets
-  pointing at it show as disconnected, and they come back if the id returns.
+  pointing at it show as disconnected, and they come back if the id returns. A closed player you can
+  start is not gone: keep it, see [Starting a closed player](#starting-a-closed-player).
 - **Invalid or duplicate ids** from `GetInstances` are skipped and logged.
 - **`ProviderName`** is optional. Leave it out and the integration's name (the manifest name for a plugin)
   is used.
@@ -6978,6 +7097,7 @@ new ConfigFlowStep
 | `Links` | Labelled links, such as a developer portal. |
 | `Fields` | The form. |
 | `AdvancedFields` | Hidden behind an "Advanced configuration" switch. Never `Required`. |
+| `Actions` | Secondary buttons next to Back and Continue, such as "Search again". See [Step actions](#step-actions). |
 
 Fields are `ActionParameter`s, so they render with the same controls as action parameters: `Text`, `Url`,
 `Number`, `Choice`, `Toggle`, `Secret` and the rest. Keep `AdvancedFields` for escape hatches - an own
@@ -7007,6 +7127,45 @@ decides, not the presence of a value. Hosts up to 3.0.0-beta.4 ignore `OnlyWhen`
 `ActionParameter.WidgetTarget` works here too, with the same picker actions use. A flow belongs to an
 integration rather than a widget, so "This widget" (`$self`) is not offered and the field yields a
 concrete widget id. Pass `WidgetTargetOptions` with `WidgetTypes` to limit the choice.
+
+### Step actions
+
+A step can offer commands of its own next to Back and Continue: "Search again" for a list of discovered
+devices, "Test connection" before the user moves on. Declare them in `Actions` and handle them in
+`RunActionAsync`:
+
+```csharp
+private async Task<ConfigFlowStep> DeviceStepAsync(CancellationToken cancellationToken) => new()
+{
+	StepId = "device",
+	Fields =
+	[
+		ActionParameter.Choice("device", await DiscoverAsync(cancellationToken), label: Strings.Setup.Device(),
+			required: true),
+		ActionParameter.Text("name", label: Strings.Setup.Name())
+	],
+	Actions = [new ConfigFlowStepAction { Id = "rescan", Label = Strings.Setup.SearchAgain() }]
+};
+
+public async Task<ConfigFlowResult> RunActionAsync(string stepId, string actionId,
+	IReadOnlyDictionary<string, object?> input, IConfigFlowContext context, CancellationToken cancellationToken)
+	=> ConfigFlowResult.Step(await DeviceStepAsync(cancellationToken));
+```
+
+A click sends the step's current values without checking required fields, so `input` may lack a value
+Continue would insist on. The result is handled like one of `SubmitAsync`: `Step` shows the step,
+`Error` shows it with its messages and keeps none of the values the action carried, and `Complete`
+finishes the flow.
+
+An action is meant to rebuild or re-show the step it belongs to; Continue is the way on. A `Step`
+result adds nothing to the Back history, so Back still leads to the step before. When the returned step
+has the same `StepId`, the dialog keeps what the user entered in every field the step still has, secrets
+included, and fills only new fields from their default values. A step with another id is shown fresh,
+and Back from it skips the step where the action was clicked.
+
+The default `RunActionAsync` throws `NotSupportedException`, so a flow that declares no actions needs
+nothing. Flows served as a [UI tree](#rendering-the-flow-as-a-ui-tree) show no action buttons, and
+neither does a Macro Deck that predates them: keep every step completable through Continue alone.
 
 ### Secrets
 
@@ -7318,11 +7477,13 @@ which of its values are secret - return those as `ConfigFlowValue.Secret` on com
 
 ### Over the plugin protocol
 
-A config flow is one `config-flow` capability, driven by `flow.start`, `flow.submit` and `flow.abandon`.
+A config flow is one `config-flow` capability, driven by `flow.start`, `flow.submit`, `flow.action` and
+`flow.abandon`.
 Its `describe` result carries `allowsMultipleConfigurations`, `servesConfigUiTree` and
 `requiresConfiguration`; a plugin that sends no `requiresConfiguration` has a required flow.
 `MacroDeck.Plugin.Hosting` keeps one `IConfigFlow` per host-minted session id, resolves secrets to
-plaintext before `flow.submit`, and forwards OAuth state and `EntryTitle`. `PluginTestHarness.ConfigFlow`
+plaintext before `flow.submit` and `flow.action`, and forwards OAuth state and `EntryTitle`. A step's
+`actions` and the `flow.action` operation are additive within capability version `1`. `PluginTestHarness.ConfigFlow`
 drives the same operations in tests - see [Testing](https://docs.macro-deck.app/features/testing/) and
 [the WebSocket reference](https://docs.macro-deck.app/reference/websocket/#capabilities).
 
@@ -7617,6 +7778,8 @@ which follows that culture until set. `harness.Context.Locale.ChangeLanguage(cul
 raises `LanguageChanged`, as Macro Deck does when the user picks another one - see
 [Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language). `harness.Context.Http.UserAgent` sets
 the User-Agent `IIntegrationContext.Http` and an injected `IHostHttp` report.
+`harness.Context.KeyboardLayout.LinuxKeysyms` sets the keysym per evdev code that `IIntegrationContext.KeyboardLayout`
+and an injected `IKeyboardLayoutApi` answer; it starts empty, like a Macro Deck that knows no layout.
 `harness.Context.RateLimits` is what `IIntegrationContext.RateLimits` reports, by default the budgets a real
 Macro Deck advertises; set it to test how your integration paces itself, see
 [Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck).
@@ -7827,6 +7990,7 @@ anything else with `with { ... }`.
 | `Attributes` | Free-form strings, readable as `vars.x.<key>`. Not interpreted by the host. | `new Dictionary<string, string> { ["room"] = "office" }` |
 | `Configuration` | Groups the variable under one configured instance (two OBS connections). | `new VariableConfiguration(entryId, "Studio PC")` |
 | `IsShareable` | `false` keeps the variable on this Macro Deck: the user cannot share it with other Macro Decks, and one shared earlier is no longer served. Defaults to `true`. | `false` for a variable that mirrors another Macro Deck |
+| `ValueOptions`, `HasDynamicValueOptions` | Values the editor suggests when a condition or Switch case compares this variable - see [Suggested values](#suggested-values). | `[new ActionParameterOption { Value = "open" }]` |
 
 `SemanticKind` tells the host how to render a number; `Unit` is what it shows next to it:
 
@@ -7845,6 +8009,52 @@ declared. Use
 
 A provider may declare at most `VariableLimits.MaxEagerVariablesPerProvider` (256) eager variables; the
 host keeps the first 256 and logs an error. More than that belongs in [the catalog](#the-variable-catalog).
+
+### Suggested values
+
+When a user compares a variable to a value in an If condition or a Switch case, the editor can suggest
+values for it. A definition offers them in one of two ways:
+
+- `ValueOptions`: a fixed list of `ActionParameterOption`s (value plus optional localized label). The value
+  field becomes a pick list. Use it for a closed set such as a state.
+- `HasDynamicValueOptions = true`: the host calls `IVariableProvider.GetValueOptionsAsync` with a
+  `VariableValueOptionsContext` (the local id and what the user typed so far, in `Filter`) and shows the
+  answer while the user types. Use it for values that change, such as OBS scene names.
+
+```csharp
+public ValueTask<DynamicOptionsResult> GetValueOptionsAsync(
+	VariableValueOptionsContext context,
+	CancellationToken cancellationToken = default)
+{
+	var scenes = _scenes.Where(scene => context.Filter is null || scene.Contains(context.Filter));
+	return ValueTask.FromResult(new DynamicOptionsResult
+	{
+		Options = [.. scenes.Select(scene => new ActionParameterOption { Value = scene })],
+		AllowsCustomValue = true
+	});
+}
+```
+
+`ValueOptions` wins when a definition sets both. Suggestions only help the user pick: they are never used
+to validate a value, every comparison operator stays available, and a value outside the list still works.
+The default `GetValueOptionsAsync` answers no suggestions, and the host asks only definitions that set
+`HasDynamicValueOptions`. If the call fails or takes longer than about ten seconds the user just gets no
+suggestions. `ValueOptions` holds at most `VariableLimits.MaxValueOptions` (64) entries, and an entry whose
+value is longer than `VariableLimits.MaxValueOptionLength` (256) is dropped.
+
+A variable that holds an application can let Macro Deck answer instead: set `ValueOptionsSourceId` to one of
+the application ids in `HostOptionsSources` (`MacroDeck.Sdk.Actions`). Each suggests the applications running now, the ones recently in front
+and the ones the user's folders switch on, in the form the focused-application variables report them:
+
+| Id | Suggests |
+| --- | --- |
+| `HostOptionsSources.ApplicationNames` | Process names, like `system_focused_app` |
+| `HostOptionsSources.ApplicationPaths` | Full program paths, like `system_focused_app_path` |
+| `HostOptionsSources.ApplicationBundleIds` | Bundle ids, like `system_focused_app_bundle_id`; running apps on macOS only |
+
+The same ids work as an action parameter's `optionsSourceId`, see
+[Options Macro Deck answers](https://docs.macro-deck.app/features/actions/#options-macro-deck-answers). A Macro Deck that predates them
+offers no suggestions.
 
 ### Color variables
 
@@ -8061,6 +8271,9 @@ Assert.That(written!.Status, Is.EqualTo("Applied"));
 `GetAsync` and `SetAsync` take the local id, not the name. The
 [sample plugins](https://docs.macro-deck.app/introduction/samples-and-template/) test every variable they declare this way.
 
+`harness.Variables.GetValueOptionsAsync(localId, filter)` asks for suggested values the way the host does;
+the outcome carries a `DynamicOptionsResultDto`.
+
 `FakeIntegrationContext.Variables` counts `RequestRefreshAsync` and `NotifyDeclarationsChangedAsync` calls in
 `RefreshRequests` and `DeclarationChanges`, lists the ids of each `RequestDefinitionRefreshAsync` call in
 `DefinitionRefreshRequests`, and keeps what `BindAsync` recorded in `Bindings`. `RecordSample` adds a sample to every history window open on a
@@ -8243,7 +8456,7 @@ they travel in the operation arguments, which keeps a large catalog under `MaxDe
 provider with only a catalog or only on-demand variables therefore declares nothing; Macro Deck asks it for
 `describe` when it connects and offers its variables from then on, so it needs no announcement. See
 [the WebSocket reference](https://docs.macro-deck.app/reference/websocket/#capabilities) for the
-`describe`/`get`/`set`/`discover`/`resolve`/`subscribe` operations, the `variables`/`refresh` host operation
+`describe`/`get`/`set`/`discover`/`resolve`/`subscribe`/`options` operations, the `variables`/`refresh` host operation
 behind `RequestRefreshAsync` and `RequestDefinitionRefreshAsync` (with an optional `definitionIds` list), the
 `variables`/`bind` operation behind `BindAsync`, the `variables`/`history.open`, `history.read` and `history.close` operations
 behind `OpenHistoryAsync` (a plugin's window reads its samples once per second and ends with the

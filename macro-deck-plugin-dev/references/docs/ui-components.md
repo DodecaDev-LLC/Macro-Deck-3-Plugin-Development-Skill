@@ -1413,7 +1413,7 @@ which members you set, because the two halves degrade differently on an older re
 
 - **The `modifiers` property** carries the members that change no geometry. It sits on the wrapped node
   itself, and a reader that does not know it ignores it and draws the node plainer.
-- **The `ui.modifier` type** carries padding, opacity, clip, mask and frame. Ignoring any of them would
+- **The `ui.modifier` type** carries padding, opacity, clip, mask, frame and transition. Ignoring any of them would
   draw something wrong or move its siblings, so they are a negotiated type: an older reader draws your
   explicit `Fallback`, and there is no default one. Without a fallback, an older reader draws none of the
   wrapped content (Macro Deck's own renderer shows a faint placeholder box in its place) - see
@@ -1665,7 +1665,12 @@ stack, button or list, `background` and `radius` replace the component's own bac
 | `Clip` (`clip`) | `bounds`, `circle`, `capsule` | Nothing is clipped |
 | `Mask` (`mask`) | a linear or radial gradient of `{"offset","opacity"}` stops | No mask |
 | `Frame` (`frame`) | `width`, `height`, `minWidth`, `maxWidth`, `minHeight`, `maxHeight` lengths, `aspectRatio` greater than `0` | The box the parent hands it |
+| `Transition` (`transition`) | `UiTransition`: `{"duration","easing"}` | Changes jump |
 | `MainSize` (`mainSize`), `Fill` (`fill`), `Answer` (`answer`) | - | Shared with every container - see [Stack and layer](https://docs.macro-deck.app/ui/components/stack-and-layer/#shared-with-every-container). |
+
+`Transition` draws a change of `opacity`, the dimming of `disabled` included, over its duration, and fades
+the wrapper in and out as it appears and leaves. Set alone, it wraps any element in a node that fades. See
+[Transitions](https://docs.macro-deck.app/ui/concepts/transitions/).
 
 The wrapper node may also carry `modifiers` and `events`. Enum values live in `UiComponentClips` and
 `UiComponentBorderLines`.
@@ -3162,6 +3167,7 @@ A localization reference resolves in each reader's own active language.
 | `Shadow` (`shadow`) | `bool` | The reader decides | `false` turns off the legibility shadow a reader draws behind text, such as Macro Deck's shadow behind text on a button. |
 | `StrokeColor` (`strokeColor`) | `#rrggbb` | No outline | The colour of an outline around the glyphs. |
 | `StrokeWidth` (`strokeWidth`) | `UiSize` length | No outline | How far the outline reaches outside each glyph. Drawn only with `StrokeColor` and a width above zero. |
+| `Transition` (`transition`) | `UiTransition`: `{"duration","easing"}` | Colour changes jump | Draws a change of the run's colour, from `Color` or `Role`, over the duration. A span's own colour still changes at once - see [Transitions](https://docs.macro-deck.app/ui/concepts/transitions/). |
 | `MainSize` (`mainSize`), `Fill` (`fill`) | See [Sizing](https://docs.macro-deck.app/ui/concepts/sizing/) | Sized by the reader | The run's extent along the parent stack's main axis. |
 
 `Size` is the font, `MainSize` is the extent along the parent's main axis; setting one does not imply the
@@ -3612,6 +3618,22 @@ unrotated axes. These are the same keys a [button](https://docs.macro-deck.app/u
 button the artwork scales about its own centre within the ranges listed there, here it scales about the
 pivot and any finite value is allowed.
 
+### Animating a change
+
+```csharp
+new UiTransform
+{
+    Key = "line",
+    OffsetY = UiValue.From(() => slot.Value),
+    Transition = UiTransition.Of(TimeSpan.FromMilliseconds(600), UiComponentEasings.EaseOut),
+    Children = [words],
+}
+```
+
+With `Transition`, the reader moves the content to a new `OffsetY` over 600 ms itself, so one patch per
+change is enough. Rotation, zoom and both offsets are animated; the pivot changes at once. See
+[Transitions](https://docs.macro-deck.app/ui/concepts/transitions/).
+
 ### Nesting
 
 ```csharp
@@ -3630,6 +3652,7 @@ Nested transforms compose.
 | `Zoom` (`zoom`) | `double`, multiplier | `1` | Scales the content about the pivot; a value not greater than `0` means `1`. |
 | `OffsetX` (`offsetX`) | `double`, fraction of own width | `0` | Shifts the content across, after zoom and rotation. |
 | `OffsetY` (`offsetY`) | `double`, fraction of own height | `0` | Shifts the content down, after zoom and rotation. |
+| `Transition` (`transition`) | `UiTransition`: `{"duration","easing"}` | Changes jump | Draws a change of rotation, zoom or offset over the duration - see [Transitions](https://docs.macro-deck.app/ui/concepts/transitions/). |
 | `MainSize` (`mainSize`), `Fill` (`fill`), `Answer` (`answer`) | - | - | Shared with every container - see [Stack and layer](https://docs.macro-deck.app/ui/components/stack-and-layer/). |
 
 ### Events
@@ -3653,6 +3676,8 @@ laid out as if it were absent, and text inside it is fitted to its untransformed
 - Treat a `zoom` not greater than `0` as `1`; accept any finite value otherwise.
 - Lay out and fit text as if the transform were absent.
 - Clip nothing; an ancestor that clips, such as a tile or a button, still does.
+- With a `transition`, draw a change of `rotation`, `zoom`, `offsetX` or `offsetY` over its duration and
+  curve, from the value shown - see [Transitions](https://docs.macro-deck.app/ui/concepts/transitions/).
 - Presses hit the drawn shape. A `ui.slider` under a non-zero `rotation` has no defined pointer mapping.
 - A reader that does not know `ui.transform` draws the node's `fallback`, so a gauge should carry one that
   still shows its reading:
@@ -3672,6 +3697,7 @@ laid out as if it were absent, and text inside it is fitted to its untransformed
 - [Button](https://docs.macro-deck.app/ui/components/button/) - `zoom` and offsets on artwork
 - [Slider](https://docs.macro-deck.app/ui/components/slider/)
 - [Sizing](https://docs.macro-deck.app/ui/concepts/sizing/)
+- [Transitions](https://docs.macro-deck.app/ui/concepts/transitions/)
 
 ## Video stream
 

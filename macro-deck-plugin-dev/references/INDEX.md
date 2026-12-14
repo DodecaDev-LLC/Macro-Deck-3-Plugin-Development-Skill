@@ -48,6 +48,7 @@ Search everything: `grep -rn "<Type or term>" references/`.
 | `docs/ui.md` | Sizing | Every length in a Macro Deck UI tree is a fraction of the view's size, so one tree is correct at every box size. | https://docs.macro-deck.app/ui/concepts/sizing/ |
 | `docs/ui.md` | State and bindings | UiState, the binding kinds a property accepts, and how conditional and repeated content stay part of the tree. | https://docs.macro-deck.app/ui/concepts/state-and-bindings/ |
 | `docs/ui.md` | Theming | Theme roles versus literal colours, and how text carries localization and typeface across a Macro Deck UI tree. | https://docs.macro-deck.app/ui/concepts/theming/ |
+| `docs/ui.md` | Transitions | Let the client animate a change of position, scale, rotation, opacity or text colour, so a view sends one patch per change instead of one per frame. | https://docs.macro-deck.app/ui/concepts/transitions/ |
 | `docs/ui.md` | The UI model | The transport-neutral tree, keys and identity, and how a client and a provider agree on a model version. | https://docs.macro-deck.app/ui/concepts/ui-model/ |
 | `docs/ui.md` | Compatibility | The three packages as versioned contracts, why the model major moved to 3, and why 4 did not move the floor with it. | https://docs.macro-deck.app/ui/reference/compatibility/ |
 | `docs/ui.md` | Patches | How a tree changes without a full resend, and the revision rule that keeps a patch attributable to the state it was computed from. | https://docs.macro-deck.app/ui/reference/patches/ |
