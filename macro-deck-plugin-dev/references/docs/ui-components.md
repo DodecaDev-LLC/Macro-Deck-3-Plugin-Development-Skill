@@ -2785,7 +2785,9 @@ new UiStack
 }
 ```
 
-A stack shrinks its children when they need more room than it has. With `ClipStart` it keeps every child
+A stack shrinks its children when they need more room than it has, holding a text with a `MinSize` at
+the width it needs there - see [When the children do not fit](https://docs.macro-deck.app/ui/concepts/sizing/#when-the-children-do-not-fit).
+With `ClipStart` it keeps every child
 at its natural size instead, puts the content against its end edge and cuts off what does not fit at the
 start: a vertical feed shows its last children at the bottom and loses the first ones at the top. `fill`
 on a child is ignored, and `ClipStart` overrides `Justify`. The stack still reports the sum of its children
@@ -3069,7 +3071,9 @@ new UiTextRun { Key = "providerName", Text = label, Size = 0.044, MinSize = 0.03
 ```
 
 The run shrinks from `Size` towards `MinSize` until it fits its box. Without `MinSize` it never shrinks
-and ellipsizes instead.
+and ellipsizes instead. In a row, a single-line run with a `MinSize` keeps the room it needs at its
+`MinSize` while its siblings give way - see
+[When the children do not fit](https://docs.macro-deck.app/ui/concepts/sizing/#when-the-children-do-not-fit).
 
 ### Wrapping
 
