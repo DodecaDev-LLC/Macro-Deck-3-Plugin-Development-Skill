@@ -256,6 +256,11 @@ What did **not** need a major:
   Nothing on the wire changed: the declaration is a list of numbers and the patch already carried
   `iconColor`. An older host ignores the declared value. `UiWidgetAppearanceFields.All` keeps its value and
   does not include the new field.
+- A widget type can declare the provider capabilities it needs in `WidgetTypeDescriptor.RequiresAnyOf`, a list
+  of `WidgetTypeRequirement` built from the names in `WidgetTypeCapabilities`, mirrored as the optional
+  `requiresAnyOf` field of the wire descriptor. An older host ignores it and always offers the type; a type
+  that declares nothing is offered as before. See
+  [Required capabilities](https://docs.macro-deck.app/ui/views/widget-types/#required-capabilities).
 - An Action Button can carry up to four labels. `WidgetAppearancePatch.LabelNumber` and an optional
   `labelNumber` field on the wire patch name the label a patch changes, `1` being the primary one, and
   `DeviceSurfaceAppearance` gained `LabelX`, `LabelY` and `ExtraLabels`, mirrored as optional
@@ -704,6 +709,13 @@ node's explicit fallback, and never sends `reset`.
 (`UiConfigButton.Disabled`), reusing the property name inputs already carry; `UiModelVersions` did not move.
 An older reader ignores it, draws the button enabled and raises `activate`, so the handler still checks the
 condition.
+
+[Hiding a row](https://docs.macro-deck.app/ui/views/configuration/#hiding-a-row) added `visibleWhen` on `stack`
+(`UiConfigStack.VisibleWhen`), reusing the property name and shape inputs already carry; `UiModelVersions` did
+not move. Macro Deck's desktop app already hid any node that carries the key; a reader that ignores it draws
+the row, so the fields in it hide only through their own condition. The fields of a hidden row, and of an
+object or array input hidden by its own `VisibleWhen`, are skipped by validation, as a hidden field already
+was.
 
 #### What "maintained per major" means in practice
 
