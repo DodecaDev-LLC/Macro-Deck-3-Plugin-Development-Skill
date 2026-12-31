@@ -983,6 +983,7 @@ A plugin implements the same SDK contracts as an in-process integration, but the
 | Language (`ILocaleApi.GetLanguageAsync`, `ILocaleApi.LanguageChanged`) | Yes | Differs | A plugin's read crosses as `locale`/`language` and its event follows the `locale` `host.state` push; a Macro Deck that predates them answers the plugin's current UI culture and never raises the event. In process the event follows the host's own settings change. See [Reading the language](https://docs.macro-deck.app/features/localization/#reading-the-language). |
 | User-Agent (`IIntegrationContext.Http`, `IConfigFlowContext.Http`) | Yes | Differs | A plugin reads the last `http` push, so it reports the SDK default until the host has pushed once, or always on a Macro Deck that predates the push. See [Outgoing HTTP requests](https://docs.macro-deck.app/reference/plugin-hosting/#outgoing-http-requests). |
 | Keyboard layout (`IIntegrationContext.KeyboardLayout`) | Yes | Differs | A plugin reads the last `keyboard-layout` push, so it knows no layout until the host has pushed once, or always on a Macro Deck that predates the push. A built-in integration reads the live layout. See [The active layout on Linux](https://docs.macro-deck.app/features/events/#the-active-layout-on-linux). |
+| Theme (`IIntegrationContext.Theme`) | Yes | Differs | A plugin reads the last `theme` push, so `Current` is `null` until the host has pushed once, or always on a Macro Deck that predates the push. A built-in integration reads the live theme. See [Reading the theme](https://docs.macro-deck.app/ui/concepts/theming/#reading-the-theme). |
 | Call budgets (`IIntegrationContext.RateLimits`) | Yes | Differs | A plugin reads the budgets of its current session from the session response, all `null` on a Macro Deck that does not advertise them and before the first session opens. A built-in integration is not held to them but reports the same values. See [Pacing calls to Macro Deck](https://docs.macro-deck.app/reference/plugin-hosting/#pacing-calls-to-macro-deck). |
 | Macro Deck UI | Yes | Same | One provider contract: sessions, patch relay, limits and invalidation behave identically, `maxUiResourceBytes` bounds a real transfer, and payloads are relayed byte for byte. |
 
@@ -2663,6 +2664,15 @@ switch, so it knows no layout until the first push arrives, and never on a Macro
 the layout of the computer Macro Deck runs on, not of the one the plugin runs on. `IKeyboardLayoutApi` is also
 registered for dependency injection.
 
+#### The theme
+
+`context.Theme` answers the theme the user chose in Macro Deck and raises `Changed` when it changes, see
+[Reading the theme](https://docs.macro-deck.app/ui/concepts/theming/#reading-the-theme). Out of process it comes from the revisioned `theme`
+`host.state` push, sent on registration and on every change, so `Current` is `null` until the first push arrives, and
+always on a Macro Deck that predates the push. Handlers added through `context.Theme` are released when the
+integration shuts down or initializes again. `IThemeApi` is also registered for dependency injection; handlers added
+through that one stay until you remove them.
+
 #### Pacing calls to Macro Deck
 
 Macro Deck refuses calls past a per-plugin budget with `RATE_LIMITED`, which the SDK surfaces as the
@@ -3153,7 +3163,8 @@ same way; a host that predates them answers `CAPABILITY_UNSUPPORTED`, which the 
 current UI culture, and pushes nothing. The push-only `keyboard-layout` host API was added the same way: a
 revisioned `host.state` of the keysyms of the active Linux layout by evdev code, empty when the host knows no
 layout now, sent only by a host that can read one. A host that predates it pushes nothing, so the SDK knows no
-layout.
+layout. The push-only `theme` host API was added the same way: a revisioned `host.state` of the theme the user
+chose. A host that predates it pushes nothing, so the SDK knows no theme.
 
 The `deck` snapshot carries `folders`, `profiles`, `clients` and `revision`. Each entry in `folders` has
 `id` and `label`, plus `profileId`, `parentId` (absent for a top-level folder) and `order`, its sort key among
@@ -3589,6 +3600,7 @@ plugins use the same contracts through `MacroDeck.Plugin.Hosting`.
 | Music and weather providers | `MacroDeck.Sdk.MusicPlayer`, `MacroDeck.Sdk.Weather` |
 | Integration issues and logging | `MacroDeck.Sdk.Issues`, `MacroDeck.Sdk.Logging` |
 | UI session providers | `MacroDeck.Sdk.Ui` - `IUiProvider` and `IUiSession` in `MacroDeck.Ui.Model` types, so a provider needs no UI framework dependency. See [Macro Deck UI](https://docs.macro-deck.app/ui/). |
+| Theme | `MacroDeck.Sdk.Themes` - `IThemeApi` reads the theme the user chose, see [Reading the theme](https://docs.macro-deck.app/ui/concepts/theming/#reading-the-theme) |
 
 Use IntelliSense for individual member contracts.
 
@@ -4038,7 +4050,7 @@ A failed or timed-out invoke counts as the default: the entry is stored as the f
 | `host.cancel` | plugin → host | `reason` - best-effort cancellation of a `host.invoke` |
 | `host.state` | host → plugin | `api` (required), `data` - the list a plugin's synchronous members serve from |
 
-APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `notifications`, `action-interactions`, `ui`, `devices`, `variable-values`, `layouts`, `folder-views`, `widget-types`, `screensavers`, `adb`, `messaging`, `icon-packs`, `video-streams`, `colors`, `batteries`, `weather`, `locale`, `companion-devices`, `music-players`, `desktop-notifications`, `browser`, and the push-only `event-bindings` and `http`. There is no `events` api; use `event.publish`. A plugin ignores a `host.state` api it does not know.
+APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `notifications`, `action-interactions`, `ui`, `devices`, `variable-values`, `layouts`, `folder-views`, `widget-types`, `screensavers`, `adb`, `messaging`, `icon-packs`, `video-streams`, `colors`, `batteries`, `weather`, `locale`, `companion-devices`, `music-players`, `desktop-notifications`, `browser`, and the push-only `event-bindings`, `http`, `keyboard-layout` and `theme`. There is no `events` api; use `event.publish`. A plugin ignores a `host.state` api it does not know.
 
 `host.state` for `config` has no `data`: it means "your config changed, re-read it". Built from the schema:
 
@@ -4070,6 +4082,7 @@ APIs: `variables`, `user-variables`, `config`, `deck`, `scripts`, `widgets`, `no
 | `browser` | Gated per plugin by `host:browser` and answered only in answer to the user, runs off the session's dispatch loop, at most 4 calls in flight per plugin - see [`browser`](#browser). |
 | `music-players` | Not gated: every plugin reads every provider's players. `album-color` runs off the session's dispatch loop and shares the limit of 4 artwork lookups in flight per plugin - see [`music-players`](#music-players). |
 | `http` | Push-only `host.state`, no `host.invoke` operations. `data` carries `userAgent`, the User-Agent the user configured or the host's default, sent on registration and whenever the user changes it. See [Outgoing HTTP requests](https://docs.macro-deck.app/reference/plugin-hosting/#outgoing-http-requests). |
+| `theme` | Push-only `host.state`, no `host.invoke` operations. `data` is the theme the user chose, sent to every plugin on registration and whenever the theme, its mode, the accent colour or the font changes: `revision`, `id`, `name`, `mode` (`system`, `dark` or `light`), `accentColor`, `fontFamily` (empty for the default font), `dark` and `light` with colours by name (`#rrggbb` or `#rrggbbaa`, absent for a mode the theme does not have), `metrics` with numbers by name and `layout` with option values by name. A push at or below the last applied `revision` is stale. Names may be added; ignore one you do not know. See [Reading the theme](https://docs.macro-deck.app/ui/concepts/theming/#reading-the-theme). |
 
 ##### `widgets` by major
 
