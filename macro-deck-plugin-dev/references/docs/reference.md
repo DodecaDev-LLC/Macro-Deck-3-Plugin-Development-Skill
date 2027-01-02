@@ -2258,7 +2258,8 @@ their document; use `get`. `total` is there for icons and counts every match.
 - `icons`: `{ id, iconPackId, name, readOnly, state, error, isAnimated, width, height, reference }`. `reference` is
   what widget data takes as an icon, for example as the `icon` of a button. `state` is `ready` once the icon can be
   shown.
-- `themes`: `{ id, name, author, version, description, builtIn, inUse }`.
+- `themes`: `{ id, name, author, version, description, builtIn, inUse, storePackageId? }`. `storePackageId` is set for a
+  theme installed from the Store.
 
 #### get
 
@@ -2383,8 +2384,8 @@ Themes:
   `variants.<mode>.images.<slot>.file`. Theme pictures can be up to 8 MiB each and 30 MiB per theme.
 - A value the host cannot use fails the batch with its path, unlike a theme file the user imports, where it is
   skipped.
-- `use: true` switches Macro Deck to the theme. It is the only change a built-in theme accepts; every other is
-  refused with `READ_ONLY`.
+- `use: true` switches Macro Deck to the theme. It is the only change a built-in theme or one from the Store accepts;
+  every other is refused with `READ_ONLY`. A copy of a Store theme can be changed.
 
 Rules the batch is checked against:
 
@@ -3723,7 +3724,7 @@ and [protocol](https://docs.macro-deck.app/reference/protocol/) references docum
 >
 > The address every Store entry can be shared under, the macrodeck:// link that opens it in the app, where it works, and what it refuses.
 
-Every entry in the official Store, whether a plugin, an icon pack or a template, has one address you can
+Every entry in the official Store, whether a plugin, an icon pack, a theme or a template, has one address you can
 share, for example in a README, a Discord message or a video description.
 
 ### Sharing an entry

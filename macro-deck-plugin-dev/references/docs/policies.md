@@ -1292,7 +1292,7 @@ var apiKey = await context.Config.GetSecretAsync(entry.Id, "api_key");
 | Stored encrypted | `Secret` and `Password` fields and `ConfigFlowValue.Secret` values go into SQLite through ASP.NET Core Data Protection. `Plain` values are stored as they are |
 | Referenced, never inlined | Configuration refers to a secret as `{ "$secret": "<id>" }`, so no flow or action document carries plaintext |
 | Key ring protected by the OS | The Data Protection key ring on disk under the host's data root is encrypted under a key in the OS credential store - Windows Credential Manager, macOS keychain, or Secret Service on Linux - so a copy of the data directory does not carry the key that opens it |
-| Honest fallback | With no credential store, and in a portable installation, the key ring stays readable on disk and the host reports that state rather than implying protection |
+| Honest fallback | Until the backup recovery key has been saved, with no credential store, and in a portable installation, the key ring stays readable on disk and the host reports that state rather than implying protection |
 | Never log or show | Secrets never belong in logs or user-visible errors: log the failure type, not the value |
 | Decrypted only where declared | A flow's secret reference is decrypted only into a parameter the action declares as `Secret` or `Password`, nested ones included; see [secret resolution in flows](https://docs.macro-deck.app/policies/compatibility/#secret-resolution-in-flows) |
 | Approved blocks only | A flow step that uses a secret runs only in the exact form the user approved. Editing in the app approves it; any other change pauses the step as **waiting for approval** until the user approves it under **Approvals** |
@@ -1415,11 +1415,12 @@ stored data, a package from another publisher installed afterwards receives that
 subject from `PackageVerifyResult.Subject` in `MacroDeck.Signing`. See
 [ADR 0112](https://github.com/Macro-Deck-App/Macro-Deck/blob/main/engineering/decisions/0112-a-trusted-plugin-id-stays-with-its-publisher.md).
 
-Icon packs and profile templates have no signature of their own and are unaffected. A signature that is
+The Store installs a theme only with a valid signature; there is no way to confirm an unsigned one. Icon packs and
+profile templates from the Store are not checked for a signature of their own and are unaffected. A signature that is
 *present but does not verify* is a failure, not a weaker kind of unsigned: no confirmation installs it. An
 unknown signature algorithm fails closed rather than being treated more leniently than no signature.
 
-**Signature format.** Every signable format - `.macroDeckPlugin`, `.macroDeckIconPack`, and the portable
+**Signature format.** Every signable format - `.macroDeckPlugin`, `.macroDeckIconPack`, `.macroDeckTheme`, and the portable
 `.macroDeckProfile`, `.macroDeckFolder` and `.macroDeckWidget` - carries its signature in its own manifest
 and its certificate as `certificate.json` and `certificate.sig` at the archive root, plus `issuer.json` and
 `issuer.sig` when an issuer certificate signed that certificate. There is no detached signature file: a
@@ -1477,12 +1478,12 @@ digest, and every declared file's hash and size. See [`sign`](https://docs.macro
 | Limit | What it means |
 | --- | --- |
 | `verify` never consults revocation | It says so on every run, in both output formats. A `valid` verdict is a fact about the signature and chain at signing time, not a live trust decision |
-| Revocation stops new installs, not installed plugins | The revoked keys come from the `security.json` of the signed Store registry the host has loaded. A package whose certificate, or whose certificate's issuer, is listed there is refused at install and update. A version that is already installed keeps activating and launching, and the Store marks it **Certificate revoked**. See [ADR 0096](https://github.com/Macro-Deck-App/Macro-Deck/blob/main/engineering/decisions/0096-offline-root-with-an-online-issuer.md) |
+| Revocation stops new installs, not installed plugins | The revoked keys come from the `security.json` of the signed Store registry the host has loaded. A package whose certificate, or whose certificate's issuer, is listed there is refused at install and update. A version that is already installed keeps activating and launching, and the Store marks it **Certificate revoked**. An installed theme keeps working without that mark, because it runs no code. See [ADR 0096](https://github.com/Macro-Deck-App/Macro-Deck/blob/main/engineering/decisions/0096-offline-root-with-an-online-issuer.md) |
 | Revocation needs a loaded registry | A host that has not loaded a registry snapshot yet, or never can because it is offline, answers `Unavailable`, and that deliberately does not block: failing closed would refuse every signed plugin. See [ADR 0044](https://github.com/Macro-Deck-App/Macro-Deck/blob/main/engineering/decisions/0044-plugin-and-store-trust-enforcement.md) |
 | A leaked signing key must be contained by other means | Treat everything signed with it as untrusted. For the Store that is a Creator Portal concern, since the keys are the Portal's; outside the Store see [private-key handling](https://docs.macro-deck.app/cli/signing/#private-key-handling) |
 | `signedAt` is not authenticated | No canonical digest covers it, so the key holder can set any value. Checking validity at `signedAt` is advisory against that key holder: it only protects a package from its certificate's later expiry. Revocation is the control that stops new installs signed with a compromised or misused key |
 | `publisher` is a claim | It becomes an attribution only behind a `Trusted` verdict. Verified publisher identity comes from the Creator Portal having checked the workflow's provenance before signing, never from the manifest |
-| Only plugins carry a publisher signature | Store icon packs and profile templates are authenticated by the signed registry: the pinned root signs the registry's certificate, directly or through an issuer certificate, that certificate signs the registry manifest, and the manifest carries the digest and size of every file, including the release manifest that declares each artifact's digest. That proves the bytes are the ones the Macro Deck registry published, nothing more: they are never presented as publisher-verified, and a publisher's revoked certificate does not apply to them |
+| Only plugins are presented as publisher-verified | Store icon packs, profile templates and themes are authenticated by the signed registry: the pinned root signs the registry's certificate, directly or through an issuer certificate, that certificate signs the registry manifest, and the manifest carries the digest and size of every file, including the release manifest that declares each artifact's digest. That proves the bytes are the ones the Macro Deck registry published, nothing more: they are never presented as publisher-verified. A theme's own signature is verified on top, including revocation, when it is installed or updated. A publisher's revoked certificate does not apply to icon packs and profile templates |
 
 <a id="permissions-declared-not-enforced"></a>
 
